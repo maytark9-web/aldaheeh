@@ -60,6 +60,13 @@ header img.mark{height:24px;width:auto}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:10px 16px;z-index:90;font-size:.9rem;box-shadow:var(--shadow);max-width:90vw;text-align:center}
 :root[data-theme=dark] .toast{background:#0e1b3d}
 .err{color:var(--danger);font-size:.86rem}
+.upbar{height:10px;border-radius:99px;background:var(--line);overflow:hidden;margin:8px 0}
+.upfill{height:100%;width:0;background:linear-gradient(90deg,var(--main),var(--main2));transition:width .2s}
+.thumb{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:14px;background:var(--line);display:block;margin:6px 0}
+.uprow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.rowthumb{width:56px;height:32px;border-radius:8px;object-fit:cover;background:var(--line);flex:0 0 auto;margin-inline-end:10px}
+.item{display:flex;align-items:center}
+.upbanner{border:1px solid var(--line);border-radius:14px;padding:10px;margin:8px 0;background:var(--card)}
 .thumb{width:100%;aspect-ratio:16/9;border-radius:12px;object-fit:cover;background:#000;border:1px solid var(--line)}
 .empty{text-align:center;color:var(--mute);padding:18px 8px}
 select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239db2d6' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:left 12px center;background-size:17px;padding-left:36px}
@@ -257,6 +264,14 @@ function lessonsTab(){
   ssel.onchange=function(){UI.s=ssel.value;render()};
   root.appendChild(ssel);
 
+  if(UP&&UP.id&&UP.size){
+    var bn=el('div','upbanner');
+    bn.appendChild(el('p','muted','فيه رفع ناقص: «'+UP.name+'» — '+(UP.done?Math.round(UP.done/UP.chunks*100):0)+'% خلص. كمّله من غير ما تبدأ من الأول.'));
+    bn.appendChild(btn('كمّل الرفع',function(){resumePending()},'small'));
+    bn.appendChild(btn('امسح',function(){upClear();render()},'small'));
+    root.appendChild(bn);
+  }
+
   var data=sd(UI.g,UI.s);
   var addU=btn('+ وحدة جديدة',function(){
     var name=prompt('اسم الوحدة (مثال: الوحدة الأولى: الأعداد النسبية)');
@@ -283,9 +298,13 @@ function lessonsTab(){
     if(!u.lessons.length)root.appendChild(el('p','muted','مفيش دروس في الوحدة دي.'));
     u.lessons.forEach(function(l){
       var it=el('div','item');
+      var th=el('img','rowthumb');th.alt='';
+      var ths=l.vid?('/thumb/'+l.vid):(l.yt?('https://i.ytimg.com/vi/'+l.yt+'/default.jpg'):'');
+      if(ths){th.src=ths;th.loading='lazy'}else{th.style.visibility='hidden'}
+      it.appendChild(th);
       var t=el('div','t');
       t.appendChild(document.createTextNode(l.t));
-      var sub=el('span','sub',(l.yt?'فيديو':'ملخص بس')+(l.quiz&&l.quiz.length?' · '+l.quiz.length+' سؤال':''));
+      var sub=el('span','sub',(l.vid?'فيديو مرفوع':(l.yt?'فيديو يوتيوب':'ملخص بس'))+(l.quiz&&l.quiz.length?' · '+l.quiz.length+' سؤال':''));
       t.appendChild(sub);
       it.appendChild(t);
       it.onclick=function(){lessonEditor(l,u)};
@@ -307,28 +326,167 @@ function lessonEditor(lesson,unit){
   var ft=el('input');ft.value=l.t;ft.placeholder='اسم الدرس';
   card.appendChild(field('اسم الدرس',ft));
 
-  var fy=el('input');fy.value=l.yt?('https://youtu.be/'+l.yt):'';fy.placeholder='لينك فيديو يوتيوب (اختياري)';fy.inputMode='url';
-  card.appendChild(field('فيديو يوتيوب',fy));
+  /* ---- فيديو الدرس: لينك يوتيوب أو ملف مرفوع ---- */
+  card.appendChild(el('h3',null,'فيديو الدرس'));
+  var vmodes=el('div','tabs');
+  var vmY=btn('لينك يوتيوب',function(){vset('yt')});
+  var vmU=btn('رفع فيديو من الجهاز',function(){vset('up')});
+  vmodes.appendChild(vmY);vmodes.appendChild(vmU);
+  card.appendChild(vmodes);
+  var boxY=el('div'),boxU=el('div');
+  card.appendChild(boxY);card.appendChild(boxU);
 
-  var thumb=el('img','thumb');thumb.hidden=!l.yt;
-  if(l.yt)thumb.src='https://i.ytimg.com/vi/'+l.yt+'/hqdefault.jpg';
-  card.appendChild(thumb);
-  var ymsg=el('p','err');
-  card.appendChild(ymsg);
-  var yhint=el('p','muted','');
-  card.appendChild(yhint);
+  var fy=el('input');fy.value=l.yt?('https://youtu.be/'+l.yt):'';fy.placeholder='لينك فيديو يوتيوب (اختياري)';fy.inputMode='url';
+  boxY.appendChild(field('فيديو يوتيوب',fy));
+  var ythumb=el('img','thumb');ythumb.hidden=!l.yt;
+  if(l.yt)ythumb.src='https://i.ytimg.com/vi/'+l.yt+'/hqdefault.jpg';
+  boxY.appendChild(ythumb);
+  var ymsg=el('p','err');boxY.appendChild(ymsg);
+  var yhint=el('p','muted','');boxY.appendChild(yhint);
   function preview(){
     var id=ytId(fy.value);
-    if(!fy.value.trim()){thumb.hidden=true;yhint.textContent='';ymsg.textContent='';return}
-    if(!id){thumb.hidden=true;ymsg.textContent='اللينك مش لينك يوتيوب صحيح.';yhint.textContent='';return}
+    if(!fy.value.trim()){ythumb.hidden=true;yhint.textContent='';ymsg.textContent='';return}
+    if(!id){ythumb.hidden=true;ymsg.textContent='اللينك مش لينك يوتيوب صحيح.';yhint.textContent='';return}
     ymsg.textContent='';
-    thumb.src='https://i.ytimg.com/vi/'+id+'/hqdefault.jpg';
-    thumb.hidden=false;
-    yhint.textContent='الفيديو: '+id;
+    ythumb.src='https://i.ytimg.com/vi/'+id+'/hqdefault.jpg';
+    ythumb.hidden=false;
+    yhint.textContent='الفيديو: '+id+' · الصورة دي جاية من يوتيوب نفسه.';
   }
   fy.addEventListener('input',preview);
   fy.addEventListener('change',preview);
   preview();
+
+  /* ---- الرفع من الجهاز ---- */
+  var vid=l.vid||'';
+  var vfile=el('input');vfile.type='file';vfile.accept='video/*';
+  boxU.appendChild(field('ملف الفيديو',vfile));
+  var tfile=el('input');tfile.type='file';tfile.accept='image/*';
+  boxU.appendChild(field('صورة الغلاف (اختياري — من غيرها بناخد صورة من الفيديو)',tfile));
+  var upbar=el('div','upbar');var upfill=el('div','upfill');upbar.appendChild(upfill);upbar.hidden=true;
+  boxU.appendChild(upbar);
+  var upmsg=el('p','muted',vid?'فيه فيديو مرفوع على الدرس ده.':'مفيش فيديو مرفوع لسه.');
+  boxU.appendChild(upmsg);
+  var uthumb=el('img','thumb');uthumb.hidden=!vid;
+  if(vid)uthumb.src='/thumb/'+vid+'?t='+Date.now();
+  boxU.appendChild(uthumb);
+
+  /* فيديوهات جاهزة على السيرفر — للاستخدام أو لاستكمال رفع اتقطع */
+  var pickWrap=el('div');boxU.appendChild(pickWrap);
+  var storeLine=el('p','muted','');boxU.appendChild(storeLine);
+  var uprow=el('div','uprow');
+  var retryBtn=btn('كمّل الرفع',function(){resumeUpload()},'small');retryBtn.hidden=true;
+  var delBtn=btn('امسح الفيديو من السيرفر',function(){dropVideo()},'small');delBtn.hidden=!vid;
+  uprow.appendChild(retryBtn);uprow.appendChild(delBtn);
+  boxU.appendChild(uprow);
+
+  function refreshStore(){
+    fetch('/api/admin/storage',{headers:{'x-daheeh-key':KEYV},cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+      if(!j||typeof j.used!=='number')return;
+      storeLine.textContent='التخزين: '+mb(j.used)+' من '+mb(j.cap)+' · الفيديو الواحد لحد '+mb(120*1024*1024)+'.';
+      pickWrap.innerHTML='';
+      var list=(j.videos||[]).filter(function(v){return v.id!==vid});
+      if(!list.length)return;
+      var sel=el('select');
+      sel.appendChild(new Option('فيديوهات مرفوعة على السيرفر ('+list.length+')',''));
+      list.forEach(function(v){sel.appendChild(new Option(v.name+' — '+mb(v.size),v.id))});
+      var use=btn('استخدمه للدرس',function(){
+        if(!sel.value)return;
+        vid=sel.value;l.vid=vid;delBtn.hidden=false;
+        uthumb.src='/thumb/'+vid+'?t='+Date.now();uthumb.hidden=false;
+        upmsg.textContent='الدرس هيستخدم الفيديو المختار. اضغط «حفظ الدرس».';
+        refreshStore();
+      },'small');
+      pickWrap.appendChild(el('p','muted','فيديو اترفع قبل كده؟ اختاره بدل ما ترفعه تاني:'));
+      pickWrap.appendChild(sel);pickWrap.appendChild(use);
+    }).catch(function(){});
+  }
+  refreshStore();
+
+  var uploading=false;
+  vfile.onchange=function(){if(vfile.files&&vfile.files[0])startUpload(vfile.files[0])};
+  tfile.onchange=function(){/* الصورة بتترفع مع الفيديو في startUpload */};
+  function dropVideo(){
+    if(!vid)return;
+    if(!confirm('تمسح الفيديو المرفوع من السيرفر؟ الدرس هيفضل موجود.'))return;
+    fetch('/api/admin/media/'+vid,{method:'DELETE',headers:{'x-daheeh-key':KEYV}}).then(function(r){
+      if(!r.ok)throw new Error('http '+r.status);
+      var wasVid=vid;
+      vid='';l.vid='';uthumb.hidden=true;delBtn.hidden=true;
+      upmsg.textContent='الفيديو اتمسح، والمساحة اتحررت.';
+      if(UP&&UP.id===wasVid)upClear();
+      refreshStore();
+    }).catch(function(){upmsg.textContent='مش قادر يمسح دلوقتي — جرّب تاني.'});
+  }
+  function resumeUpload(){
+    var st=upLoad();
+    if(!st){retryBtn.hidden=true;upmsg.textContent='مفيش رفع ناقص.';return}
+    upmsg.textContent='اختار نفس الملف تاني عشان نكمّل من آخر جزء اترفع (مش هيعيد اللي خلص).';
+    var picker=document.createElement('input');picker.type='file';picker.accept='video/*';
+    picker.onchange=function(){
+      var f=picker.files&&picker.files[0];
+      if(!f)return;
+      if(f.size!==st.size){upmsg.textContent='الملف ده حجمه مختلف عن اللي بدأته ('+mb(st.size)+'). اختار نفس الملف.';return}
+      startUpload(f,st.id);
+    };
+    picker.click();
+  }
+  async function startUpload(file,resumeId){
+    if(uploading)return;
+    var MAXV=120*1024*1024;
+    if(file.size>MAXV){upmsg.textContent='الملف '+mb(file.size)+' — أكبر من السقف ('+mb(MAXV)+'). اضغطه شوية أو ارفعه على يوتيوب.';retryBtn.hidden=true;return}
+    uploading=true;retryBtn.hidden=true;upbar.hidden=false;upfill.style.width='0%';
+    var lock=await keepAwake();
+    try{
+      var st=upLoad();
+      var id=resumeId||null, cs=null, n=null, got=[];
+      if(id){
+        var sr=await fetch('/api/admin/media/'+id+'/status',{headers:{'x-daheeh-key':KEYV},cache:'no-store'});
+        if(!sr.ok)throw new Error('status '+sr.status);
+        var sj=await sr.json();
+        cs=sj.chunkSize;n=sj.chunks;got=sj.got||[];
+      }else{
+        upmsg.textContent='بيبدأ الرفع… ('+mb(file.size)+')';
+        var init=await fetch('/api/admin/media/init',{method:'POST',headers:{'x-daheeh-key':KEYV,'content-type':'application/json'},
+          body:JSON.stringify({name:file.name,type:file.type||'video/mp4',size:file.size})});
+        var ij=await init.json().catch(function(){return {}});
+        if(!init.ok)throw new Error(init.status===413?'big':init.status===507?'full':'init '+init.status);
+        id=ij.id;cs=ij.chunkSize;n=ij.chunks;
+        upSave({id:id,name:file.name,size:file.size,chunkSize:cs,chunks:n,at:Date.now()});
+      }
+      var pct0=Math.round((got.length/n)*100);
+      upfill.style.width=pct0+'%';
+      await uploadChunks(id,file,cs,n,got,function(pct){
+        upfill.style.width=pct+'%';
+        upmsg.textContent='بيرفع… '+pct+'% ('+mb(Math.round(file.size*pct/100))+' من '+mb(file.size)+')';
+      });
+      /* صورة الغلاف: اللي اختارها، وإلا صورة من الفيديو */
+      upmsg.textContent='بيجهّز صورة الغلاف…';
+      var chosen=(tfile.files&&tfile.files[0])?await shrinkImage(tfile.files[0],640):null;
+      var blob=chosen||await grabThumb(file);
+      if(blob){
+        try{await fetch('/api/admin/media/'+id+'/thumb',{method:'PUT',headers:{'x-daheeh-key':KEYV,'content-type':'image/jpeg'},body:blob})}catch(e){}
+      }
+      vid=id;l.vid=id;delBtn.hidden=false;
+      uthumb.src='/thumb/'+id+'?t='+Date.now();uthumb.hidden=false;
+      upfill.style.width='100%';
+      upClear();
+      upmsg.textContent='الفيديو اترفع ('+mb(file.size)+'). اضغط «حفظ الدرس» عشان الطلبة يشوفوه.'+(blob?'':' مفيش صورة غلاف — اختار صورة من جهازك.');
+      refreshStore();
+    }catch(e){
+      var why=(e&&e.message)||'';
+      upmsg.textContent = why==='big' ? 'الملف أكبر من السقف المسموح.'
+        : why==='full' ? 'مساحة التخزين اتملت. امسح فيديو قديم الأول.'
+        : 'الرفع وقف عند '+why+'. اللي اترفع محفوظ — اضغط «كمّل الرفع» وهو بيكمل من آخر جزء.';
+      retryBtn.hidden=false;
+    }finally{uploading=false;releaseAwake(lock)}
+  }
+  function vset(m){
+    var isY=m==='yt';
+    vmY.setAttribute('aria-pressed',String(isY));vmU.setAttribute('aria-pressed',String(!isY));
+    boxY.hidden=!isY;boxU.hidden=isY;
+  }
+  vset((l.yt&&!l.vid)?'yt':'up');
+  if(UP&&UP.id&&!l.vid&&UP.name){upmsg.textContent='فيه رفع ناقص لملف «'+UP.name+'» — كمّله من الزرار تحت.';retryBtn.hidden=false}
 
   var ff=el('input');ff.value=l.teacher||'';ff.placeholder='اسم المدرس (اختياري)';
   card.appendChild(field('المدرس',ff));
@@ -352,7 +510,9 @@ function lessonEditor(lesson,unit){
     if(!t){ymsg.textContent='اكتب اسم الدرس.';return}
     var y=ytId(fy.value);
     if(fy.value.trim()&&!y){ymsg.textContent='اللينك مش لينك يوتيوب صحيح.';return}
-    l.t=t;l.yt=y;l.sum=fs.value.trim();l.teacher=ff.value.trim();
+    l.t=t;l.sum=fs.value.trim();l.teacher=ff.value.trim();
+    if(vid&&!y){l.vid=vid;l.yt=''}
+    else{l.yt=y;l.vid=vid||''}
     l.quiz=(l.quiz||[]).filter(function(q){return q.q&&q.q.trim()&&q.o.some(function(o){return o.trim()})});
     l.quiz.forEach(function(q){q.o=q.o.map(function(o){return String(o).trim()}).filter(function(o){return o.length})});
     if(isNew){
@@ -376,6 +536,136 @@ function lessonEditor(lesson,unit){
   document.body.appendChild(sheet);
   window.scrollTo(0,0);
   ft.focus();
+}
+
+function mb(b){b=Number(b)||0;return b>=1048576?(b/1048576).toFixed(b>=10485760?0:1)+' ميجا':Math.max(1,Math.round(b/1024))+' كيلو'}
+
+/* حالة الرفع — بتتحفظ عشان لو القى الصفحة يرجع يكمّل من آخر جزء */
+var UPKEY='daheeh_up';
+var UP=(function(){try{return JSON.parse(localStorage.getItem(UPKEY)||'null')}catch(e){return null}})();
+function upLoad(){try{return JSON.parse(localStorage.getItem(UPKEY)||'null')}catch(e){return null}}
+function upSave(o){try{o?localStorage.setItem(UPKEY,JSON.stringify(o)):localStorage.removeItem(UPKEY)}catch(e){}UP=o}
+function upClear(){upSave(null)}
+
+var wakeLock=null;
+async function keepAwake(){
+  try{
+    if(navigator.wakeLock&&document.visibilityState==='visible'){
+      wakeLock=await navigator.wakeLock.request('screen');
+    }
+  }catch(e){}
+  return wakeLock;
+}
+function releaseAwake(l){try{(l||wakeLock)&&(l||wakeLock).release&&(l||wakeLock).release()}catch(e){}if(l===wakeLock)wakeLock=null}
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='visible'&&UP){keepAwake()}
+});
+
+/* رفع الشرائح: 3 في نفس الوقت، وكل شريحة بتعيد المحاولة لوحدها */
+async function uploadChunks(id,file,cs,n,got,onPct){
+  var have={};(got||[]).forEach(function(i){have[i]=1});
+  var pending=[];for(var i=0;i<n;i++)if(!have[i])pending.push(i);
+  var doneCount=n-pending.length, idx=0;
+  onPct(Math.round((doneCount/n)*100));
+  async function worker(){
+    while(idx<pending.length){
+      var i=pending[idx++];
+      var slice=file.slice(i*cs,Math.min(file.size,(i+1)*cs));
+      var ok=false,last='';
+      for(var t=0;t<4&&!ok;t++){
+        try{
+          var r=await fetch('/api/admin/media/'+id+'/'+i,{method:'PUT',headers:{'x-daheeh-key':KEYV,'content-type':'application/octet-stream'},body:slice});
+          if(r.ok)ok=true; else {last='جزء '+(i+1)+' ('+r.status+')'; if(r.status===413)break}
+        }catch(e){last='جزء '+(i+1)+' (الشبكة)'}
+        if(!ok)await new Promise(function(z){setTimeout(z,700*(t+1))});
+      }
+      if(!ok)throw new Error(last||('جزء '+(i+1)));
+      doneCount++;
+      onPct(Math.round((doneCount/n)*100));
+      var st=upLoad();
+      if(st&&st.id===id){st.done=doneCount;st.chunks=n;upSave(st)}
+    }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+}
+
+/* استكمال رفع ناقص من غير ما نبدأ من الأول */
+function resumePending(){
+  var st=upLoad();
+  if(!st){alert('مفيش رفع ناقص.');return}
+  var picker=document.createElement('input');picker.type='file';picker.accept='video/*';
+  picker.onchange=function(){
+    var f=picker.files&&picker.files[0];
+    if(!f)return;
+    if(f.size!==st.size){alert('الملف ده حجمه مختلف عن اللي بدأته ('+mb(st.size)+'). اختار نفس الملف.');return}
+    uploadWhole(f,st.id);
+  };
+  picker.click();
+}
+
+/* رفع كامل: يستخدمه زرار الاستكمال برضه */
+async function uploadWhole(file,resumeId){
+  var lock=await keepAwake();
+  try{
+    var sr=await fetch('/api/admin/media/'+resumeId+'/status',{headers:{'x-daheeh-key':KEYV},cache:'no-store'});
+    if(!sr.ok)throw new Error('status '+sr.status);
+    var sj=await sr.json();
+    var pct0=Math.round(((sj.got||[]).length/sj.chunks)*100);
+    await uploadChunks(resumeId,file,sj.chunkSize,sj.chunks,sj.got||[],function(pct){
+      var st=upLoad();if(st){st.done=Math.round(pct*sj.chunks/100);upSave(st)}
+      var el2=document.getElementById('upbannerpct');
+      if(el2)el2.textContent='بيرفع… '+pct+'%';
+    });
+    var st2=upLoad();if(st2&&st2.id===resumeId){st2.done=st2.chunks;upSave(st2)}
+    upClear();
+    alert('الرفع خلص. الفيديو جاهز على السيرفر — افتح الدرس واختاره من «فيديوهات مرفوعة على السيرفر».');
+    render();
+  }catch(e){
+    alert('الرفع وقف عند '+((e&&e.message)||'مشكلة في الشبكة')+'. اللي اترفع محفوظ، اضغط «كمّل الرفع» تاني.');
+    render();
+  }finally{releaseAwake(lock)}
+}
+
+/* صورة الغلاف: من الفيديو نفسه على الجهاز قبل الرفع */
+function grabThumb(file){
+  return new Promise(function(res){
+    var v=document.createElement('video');
+    v.preload='metadata';v.muted=true;v.playsInline=true;v.setAttribute('playsinline','');
+    var url=URL.createObjectURL(file),done=false;
+    function finish(b){if(done)return;done=true;try{URL.revokeObjectURL(url)}catch(e){}res(b||null)}
+    function draw(){
+      try{
+        var w=v.videoWidth||640,h=v.videoHeight||360;
+        var c=document.createElement('canvas');c.width=640;c.height=Math.round(640*h/w);
+        c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+        c.toBlob(function(b){finish(b)},'image/jpeg',0.82);
+      }catch(e){finish(null)}
+    }
+    v.onloadedmetadata=function(){
+      var t=Math.min(1.5,(v.duration||3)/3);
+      try{v.currentTime=Math.max(0.1,t)}catch(e){draw()}
+    };
+    v.onseeked=draw;
+    v.onerror=function(){finish(null)};
+    setTimeout(function(){if(!done)draw()},9000);
+    v.src=url;
+  });
+}
+function shrinkImage(file,max){
+  return new Promise(function(res){
+    var img=new Image(),url=URL.createObjectURL(file);
+    img.onload=function(){
+      try{
+        var w=img.naturalWidth||640,h=img.naturalHeight||360;
+        var sc=Math.min(1,max/w);
+        var c=document.createElement('canvas');c.width=Math.round(w*sc);c.height=Math.round(h*sc);
+        c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+        c.toBlob(function(b){URL.revokeObjectURL(url);res(b)},'image/jpeg',0.85);
+      }catch(e){URL.revokeObjectURL(url);res(null)}
+    };
+    img.onerror=function(){URL.revokeObjectURL(url);res(null)};
+    img.src=url;
+  });
 }
 
 function qEditor(list,qi){
@@ -739,6 +1029,7 @@ apiGet().then(function(j){
   if(j&&j.grades)C=j;
   render();
 }).catch(function(){});
+if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('/sw.js').catch(function(){})})}
 })();
 </script>
 </body>
