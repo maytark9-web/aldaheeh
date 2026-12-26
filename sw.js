@@ -1,5 +1,5 @@
 /* الدحيح — service worker: التطبيق والمحتوى والصورة المصغرة بيشتغلوا من غير نت */
-const V = 'v5';
+const V = 'v6';
 const SHELL = 'daheeh-shell-' + V;
 const RT = 'daheeh-rt-' + V;
 const SCOPE = self.registration.scope;
@@ -63,6 +63,8 @@ self.addEventListener('fetch', e => {
   if (path.endsWith('/api/content')) { e.respondWith(netFirst(req, RT)); return; }
 
   /* الصور المصغرة: من الكاش الأول (بتتشاف offline) */
+  if (path.includes('/doc/')) { e.respondWith(cacheFirst(req, RT)); return; }
+
   if (path.includes('/thumb/') || url.hostname.includes('ytimg.com') || url.hostname.includes('fonts.g')) {
     e.respondWith(cacheFirst(req, RT));
     return;
