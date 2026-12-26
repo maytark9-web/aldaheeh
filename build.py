@@ -12,4 +12,6 @@ for src, dst in [('src/index.html','site/index.html'), ('src/admin.html','site/a
     open(dst, 'w', encoding='utf-8').write(s)
     print(dst, len(s))
 shutil.copy('worker_pages.js', 'site/_worker.js')
+shutil.copy('src/sw.js', 'site/sw.js')
 print('worker', os.path.getsize('site/_worker.js'))
+print('sw', os.path.getsize('site/sw.js'))
