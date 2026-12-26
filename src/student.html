@@ -389,6 +389,27 @@ if('serviceWorker' in navigator){
 }
 window.addEventListener('offline',function(){syncSetState('offline')});
 
+/* ---------- مراقبة الأعطال: بنبعت ملخّص قصير للمعلّم ---------- */
+var REPORTED={};
+function report(kind,msg){
+  try{
+    if(!navigator.onLine)return;
+    var m=String(msg||'').slice(0,300);
+    var k=kind+'|'+m;
+    if(REPORTED[k]&&Date.now()-REPORTED[k]<600000)return;   /* نفس العطل مرة كل 10 دقايق */
+    REPORTED[k]=Date.now();
+    var u=me();
+    fetch(API_HOST+'/api/report',{method:'POST',headers:{'content-type':'application/json'},keepalive:true,
+      body:JSON.stringify({kind:kind,msg:m,page:(location.hash||'#/'),ua:navigator.userAgent.slice(0,110),g:(u&&u.g)||'',v:'1'})}).catch(function(){});
+  }catch(e){}
+}
+window.addEventListener('error',function(e){
+  if(e&&e.message)report('js',e.message+' @'+((e.filename||'').split('/').pop())+':'+(e.lineno||''));
+});
+window.addEventListener('unhandledrejection',function(e){
+  var r=e&&e.reason;report('promise',(r&&(r.message||r))||'rejected');
+});
+
 /* ---------- الفيديوهات المحفوظة على الجهاز ---------- */
 var SKEY='daheeh:saved';
 function savedAll(){try{return JSON.parse(localStorage.getItem(SKEY)||'{}')}catch(e){return {}}}
@@ -910,6 +931,7 @@ function lessonView(u,s,id){
       var vd=document.createElement('video');
       vd.controls=true;vd.playsInline=true;vd.setAttribute('playsinline','');vd.preload='metadata';
       vd.poster=thumbURL(l.vid);
+      vd.onerror=function(){report('video','الفيديو مش شغال: '+(l.t||'')+' ('+(l.vid||'')+')')};
       vd.src=mediaURL(l.vid);
       v.appendChild(vd);
       /* محفوظ على الجهاز؟ شغّله من الملف نفسه — بيفضل شغال من غير نت */
@@ -951,6 +973,7 @@ function lessonView(u,s,id){
           render();
         }).catch(function(e){
           sb.disabled=false;sb.textContent='حفظ الفيديو على الجهاز';
+          report('save','الحفظ فشل: '+(l.t||'')+' ('+((e&&e.message)||'')+')');
           alert('مش قادر يحفظ دلوقتي — اتأكد إن فيه مساحة على الجهاز وإن النت شغال.');
         });
       },'small');
@@ -1027,6 +1050,12 @@ function quizBlock(qs,key,onDone){
     qh.appendChild(qn);
     qh.appendChild(el('span',null,q.q));
     box.appendChild(qh);
+    if(q.type==='short'){
+      var ta2=document.createElement('textarea');ta2.rows=3;ta2.className='ans';ta2.placeholder='اكتب إجابتك هنا…';
+      box.appendChild(ta2);
+      form.appendChild(box);
+      return;
+    }
     (q.o||[]).forEach(function(o,oi){
       var lab=el('label','opt');
       var r=el('input');r.type='radio';r.name=key+'-'+qi;r.value=String(oi);
@@ -1045,9 +1074,17 @@ function quizBlock(qs,key,onDone){
   form.appendChild(sub);form.appendChild(res);
   form.onsubmit=function(e){
     e.preventDefault();
-    var sc=0;
+    var sc=0, earned=0, maxTotal=0, answers={}, shorts=0;
     qs.forEach(function(q,qi){
       var box=form.querySelectorAll('.q')[qi];
+      var mx=Number(q.max)||1;
+      maxTotal+=mx;
+      if(q.type==='short'){
+        var ta3=box.querySelector('.ans');
+        answers[qi]=ta3?ta3.value.trim():'';
+        shorts++;
+        return;
+      }
       var picked=form.querySelector('input[name="'+key+'-'+qi+'"]:checked');
       var v=picked?Number(picked.value):-1;
       var opts=box.querySelectorAll('.opt');
@@ -1056,11 +1093,15 @@ function quizBlock(qs,key,onDone){
         if(i===q.a)o.classList.add('right');
         else if(i===v)o.classList.add('wrong');
       });
-      if(v===q.a)sc++;
+      if(v===q.a){sc++;earned+=mx}
+      answers[qi]=v;
     });
-    res.textContent='نتيجتك: '+sc+' من '+qs.length+(sc===qs.length?' — كامل! 👏':'');
-    res.style.color=sc===qs.length?'var(--ok)':'var(--ink)';
-    if(onDone)onDone(sc,qs.length);
+    var auto=qs.length-shorts;
+    res.textContent='نتيجتك: '+earned+' من '+maxTotal+
+      (shorts?(' · فيه '+shorts+' سؤال مقالي محفوظ ومحتاج تصحيح من المدرس'):'')+
+      (earned===maxTotal?' — كامل! 👏':'');
+    res.style.color=earned===maxTotal?'var(--ok)':'var(--ink)';
+    if(onDone)onDone(earned,maxTotal,answers);
     sub.textContent='صحّح تاني';
   };
   wrap.appendChild(form);
@@ -1211,9 +1252,10 @@ function examView(u,id){
   root.appendChild(topBar({back:'#/exams',title:x.t}));
   var qs=x.qs||[];
   if(!qs.length){root.appendChild(emptyBox('الامتحان لسه من غير أسئلة',''));return}
-  root.appendChild(quizBlock(qs,'ex-'+x.id,function(sc,tot){
-    var mx=Number(x.max||tot)||tot;
-    u.exams[x.id]={earned:Math.round(mx*sc/tot),max:mx,score:sc+' من '+tot,at:Date.now()};saveDB();
+  root.appendChild(quizBlock(qs,'ex-'+x.id,function(earned,tot,answers){
+    var scale=(Number(x.max)&&Number(x.max)!==tot)?(Number(x.max)/tot):1;
+    u.exams[x.id]={earned:Math.round(earned*scale),max:Math.round(tot*scale),score:earned+' من '+tot,answers:answers||{},at:Date.now()};
+    saveDB();
   }));
 }
 
@@ -1323,6 +1365,20 @@ function savedView(u){
 
 /* ================= حسابي ================= */
 function accountView(u){
+  /* زرار «في مشكلة؟» — بيوصل للمعلّم مع الصفحة والوقت */
+  setTimeout(function(){
+    if(document.getElementById('reportbtn'))return;
+    var b=btn('في مشكلة؟',function(){
+      var txt=prompt('اكتب اللي حصل (مثال: الفيديو مش بيفتح) — هيوصل للمعلّم.');
+      if(!txt||!txt.trim())return;
+      report('user',txt.trim());
+      alert('وصلت للمعلّم، شكرًا.');
+    },'small');
+    b.id='reportbtn';
+    b.style.cssText='margin-top:14px;display:block;width:100%';
+    var host=document.querySelector('main')||document.body;
+    host.appendChild(b);
+  },0);
   root.appendChild(topBar({title:'الحساب'}));
   var st=statsFor(u);
   var c=el('div','card');
