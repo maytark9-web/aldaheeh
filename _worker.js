@@ -133,6 +133,85 @@ function mediaHeaders(meta, extra) {
   }, extra);
 }
 
+
+/* هل الرابط ملف فيديو مباشر؟ وبنرفض المنصات اللي بتمنع التحميل */
+const NOT_DIRECT = [
+  ['youtube', /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i],
+  ['tiktok', /(^|\.)tiktok\.com$/i],
+  ['instagram', /(^|\.)instagram\.com$/i],
+  ['facebook', /(^|\.)(facebook\.com|fb\.watch)$/i],
+  ['twitter', /(^|\.)(twitter\.com|x\.com)$/i],
+  ['vimeo', /(^|\.)vimeo\.com$/i],
+  ['telegram', /(^|\.)(t\.me|telegram\.me)$/i]
+];
+function hostBlocked(h) {
+  for (const [name, re] of NOT_DIRECT) if (re.test(h)) return name;
+  return '';
+}
+function privateHost(h) {
+  if (/^(localhost|127\.|0\.|10\.|169\.254\.|192\.168\.)/.test(h)) return true;
+  const m = /^172\.(\d+)\./.exec(h);
+  if (m && +m[1] >= 16 && +m[1] <= 31) return true;
+  if (h.endsWith('.local') || h.endsWith('.internal')) return true;
+  return false;
+}
+
+
+/* ---------- تقارير الأعطال: ملخّص قصير، مش سيل ---------- */
+const REPORT_KEY = 'reports';
+const REPORT_MAX = 120;
+
+async function readReports(env) {
+  try { return (await env.KV.get(REPORT_KEY, 'json')) || []; } catch (e) { return []; }
+}
+function digestOf(list) {
+  const map = {};
+  list.forEach(r => {
+    const k = [r.kind || '?', r.page || '?', String(r.msg || '').slice(0, 120)].join(' | ');
+    map[k] = map[k] || { kind: r.kind, page: r.page, msg: String(r.msg || '').slice(0, 160), count: 0, first: r.at, last: r.at };
+    map[k].count++;
+    if (r.at > map[k].last) map[k].last = r.at;
+    if (r.at < map[k].first) map[k].first = r.at;
+  });
+  return Object.values(map).sort((a, b) => (b.last || 0) - (a.last || 0));
+}
+
+/* ---------- استيراد امتحان من صورة أو PDF (Workers AI) ---------- */
+const Q_SCHEMA_PROMPT = 'حوّل محتوى الامتحان إلى JSON بالشكل ده بالظبط: {"questions":[{"q":"نص السؤال","type":"mcq|tf|short","o":["اختيار 1","اختيار 2"],"a":0,"max":2}]} — type= mcq للاختيار من متعدد، tf لصح/خطأ (o=["صح","خطأ"]، a=0 أو 1)، short للسؤال المقالي (o=[] و a=""). max = درجة السؤال لو مكتوبة، وإلا 1. اكتب النص عربي زي ما هو. مفيش أي كلام برّه الـ JSON.';
+function parseJSONLoose(txt) {
+  if (!txt) return null;
+  const m = /\[[\s\S]*\]|\{[\s\S]*\}/.exec(String(txt));
+  if (!m) return null;
+  const raw = m[0];
+  try {
+    const v = JSON.parse(raw);
+    if (Array.isArray(v)) return { questions: v };
+    return v;
+  } catch (e) { return null; }
+}
+function cleanQuestions(list) {
+  const out = [];
+  (Array.isArray(list) ? list : []).forEach(q => {
+    if (!q || !q.q) return;
+    let type = String(q.type || '').toLowerCase();
+    let o = Array.isArray(q.o) ? q.o.map(x => String(x)).filter(x => x.trim()) : [];
+    let a = q.a;
+    if (type === 'tf' || (o.length === 2 && /^(صح|خطأ|true|false)$/i.test(o.join('')))) {
+      type = 'tf'; o = ['صح', 'خطأ'];
+      a = (a === 1 || a === '1' || /true|صح/i.test(String(a))) ? 0 : 1;
+    } else if (type === 'short' || !o.length) {
+      type = 'short'; o = []; a = '';
+    } else {
+      type = 'mcq';
+      const n = Number(a);
+      a = (!isNaN(n) && n >= 0 && n < o.length) ? n : 0;
+    }
+    const max = Math.max(1, Math.min(100, Number(q.max) || 1));
+    out.push({ q: String(q.q).slice(0, 1000), type, o, a, max });
+  });
+  return out;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -360,6 +439,86 @@ export default {
       return json({ id, chunkSize: CHUNK, chunks, url: '/media/' + id });
     }
 
+    /* ---------- نزّل فيديو من لينك مباشر على المنصة ---------- */
+    if (url.pathname === '/api/admin/media/fetch' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      let body;
+      try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const raw = String(body.url || '').trim();
+      let target;
+      try { target = new URL(raw); } catch (e) { return json({ error: 'bad url' }, 400); }
+      if (!/^https?:$/.test(target.protocol)) return json({ error: 'bad url' }, 400);
+      const blocked = hostBlocked(target.hostname);
+      if (blocked) return json({ error: 'not direct', site: blocked }, 422);
+      if (privateHost(target.hostname)) return json({ error: 'bad url' }, 400);
+      if (/\.m3u8($|\?)/i.test(target.pathname + target.search)) return json({ error: 'hls' }, 422);
+
+      let upstream;
+      try {
+        upstream = await fetch(target.toString(), {
+          headers: { 'user-agent': 'DaheehBot/1.0', 'accept': 'video/*,*/*;q=0.8' },
+          redirect: 'follow'
+        });
+      } catch (e) { return json({ error: 'unreachable' }, 502); }
+      if (!upstream.ok || !upstream.body) return json({ error: 'unreachable', status: upstream.status }, 502);
+
+      const ctype = String(upstream.headers.get('content-type') || '').split(';')[0].trim();
+      if (!/^video\/|^application\/(octet-stream|mp4)$/.test(ctype)) {
+        try { upstream.body.cancel(); } catch (e) {}
+        return json({ error: 'not direct', type: ctype || 'unknown' }, 422);
+      }
+      const total = Number(upstream.headers.get('content-length') || 0);
+      if (total && total > MAX_VIDEO) { try { upstream.body.cancel(); } catch (e) {} return json({ error: 'too large', max: MAX_VIDEO }, 413); }
+      const used = await mediaUsed(env);
+      if (total && used.used + total > MAX_TOTAL) { try { upstream.body.cancel(); } catch (e) {} return json({ error: 'storage full', used: used.used, cap: MAX_TOTAL }, 507); }
+
+      const id = mediaId();
+      const chunkSize = CHUNK;
+      const name = String(body.name || target.pathname.split('/').pop() || 'video.mp4').slice(0, 120);
+      const meta = { id, name, type: ctype || 'video/mp4', size: total || 0, chunks: total ? Math.ceil(total / CHUNK) : 0, chunkSize, at: Date.now(), thumb: false, src: target.toString() };
+      try { await env.KV.put('media:' + id + ':meta', JSON.stringify(meta)); } catch (e) { return json({ error: 'storage' }, 500); }
+
+      const reader = upstream.body.getReader();
+      let part = new Uint8Array(CHUNK), filled = 0, idx = 0, size = 0, failed = '';
+      const flush = async () => {
+        if (!filled) return;
+        await env.KV.put('media:' + id + ':c' + idx, part.slice(0, filled));
+        idx++; filled = 0;
+      };
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > MAX_VIDEO) { failed = 'too large'; break; }
+          let off = 0;
+          while (off < value.byteLength) {
+            const room = CHUNK - filled;
+            const take = Math.min(room, value.byteLength - off);
+            part.set(value.subarray(off, off + take), filled);
+            filled += take; off += take;
+            if (filled === CHUNK) await flush();
+          }
+          /* حدّث العدد المتوقع عشان شريط التقدم في اللوحة */
+          meta.chunks = Math.max(idx + (filled ? 1 : 0), meta.chunks || 0);
+        }
+        if (filled) await flush();
+      } catch (e) { failed = 'cut'; }
+
+      if (failed) {
+        try {
+          for (let i = 0; i <= idx; i++) await env.KV.delete('media:' + id + ':c' + i);
+          await env.KV.delete('media:' + id + ':meta');
+        } catch (e) {}
+        return json({ error: failed === 'too large' ? 'too large' : 'cut', max: MAX_VIDEO }, failed === 'too large' ? 413 : 502);
+      }
+
+      meta.size = size;
+      meta.chunks = idx;
+      try { await env.KV.put('media:' + id + ':meta', JSON.stringify(meta)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, id, size, chunks: idx, url: '/media/' + id, name });
+    }
+
     if (url.pathname.startsWith('/api/admin/media/') && url.pathname.endsWith('/status') && request.method === 'GET') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
       const id = url.pathname.slice('/api/admin/media/'.length, -'/status'.length).replace(/[^a-z0-9]/gi, '');
@@ -418,6 +577,100 @@ export default {
         await env.KV.delete('thumb:' + id);
       } catch (e) { return json({ error: 'storage' }, 500); }
       return json({ ok: true, id });
+    }
+
+
+    /* ---------- تقرير عطل من الطالب ---------- */
+    if (url.pathname === '/api/report' && request.method === 'POST') {
+      let body;
+      try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const at = Date.now();
+      const rec = {
+        at,
+        kind: String(body.kind || 'other').slice(0, 40),
+        page: String(body.page || '').slice(0, 120),
+        msg: String(body.msg || '').slice(0, 400),
+        ua: String(body.ua || '').slice(0, 120),
+        g: String(body.g || '').slice(0, 60),
+        v: String(body.v || '').slice(0, 20)
+      };
+      const list = await readReports(env);
+      list.push(rec);
+      while (list.length > REPORT_MAX) list.shift();
+      try { await env.KV.put(REPORT_KEY, JSON.stringify(list)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true });
+    }
+
+    if (url.pathname === '/api/admin/reports' && request.method === 'GET') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const list = await readReports(env);
+      return json({ total: list.length, groups: digestOf(list), recent: list.slice(-30).reverse() });
+    }
+
+    if (url.pathname === '/api/admin/reports/clear' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      try { await env.KV.put(REPORT_KEY, '[]'); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true });
+    }
+
+    /* ---------- استيراد امتحان من صورة أو PDF ---------- */
+    if (url.pathname === '/api/admin/exam/import' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      if (!env.AI) return json({ error: 'no-ai' }, 501);
+      let body;
+      try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const data = String(body.data || '');
+      const kind = body.kind === 'pdf' ? 'pdf' : 'image';
+      if (data.length < 100) return json({ error: 'empty' }, 400);
+      if (data.length > 9000000) return json({ error: 'too large' }, 413);
+      const b64 = data.replace(/^data:[^,]*,/, '');
+      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+
+      let text = '';
+      try {
+        if (kind === 'pdf') {
+          const md = await env.AI.run('@cf/to-markdown/1.0', { blob: Array.from(bytes) });
+          text = (md && (md.data || md.text || md.markdown)) || '';
+          if (typeof text !== 'string') text = JSON.stringify(text);
+        } else {
+          const v = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
+            image: Array.from(bytes),
+            prompt: 'اقرأ صورة الامتحان دي بالكامل، بما فيها الأسئلة والاختيارات والدرجات. ' + Q_SCHEMA_PROMPT,
+            max_tokens: 2048
+          });
+          text = (v && (v.response || v.text)) || '';
+        }
+      } catch (e) {
+        return json({ error: 'ai-failed', detail: String(e && e.message || e).slice(0, 200) }, 502);
+      }
+
+      let questions = cleanQuestions((parseJSONLoose(text) || {}).questions || []);
+      if (!questions.length && text) {
+        try {
+          const r2 = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
+            messages: [
+              { role: 'system', content: 'انت بتحوّل نص امتحان مصري إلى JSON فقط.' },
+              { role: 'user', content: 'النص:\n' + text.slice(0, 12000) + '\n\n' + Q_SCHEMA_PROMPT }
+            ],
+            max_tokens: 3000
+          });
+          const t2 = (r2 && (r2.response || r2.text)) || '';
+          questions = cleanQuestions((parseJSONLoose(t2) || {}).questions || []);
+        } catch (e) {}
+      }
+      if (!questions.length) return json({ error: 'no-questions', text: text.slice(0, 1200) }, 422);
+      return json({ ok: true, questions, source: kind, count: questions.length });
+    }
+
+    if (url.pathname === '/api/admin/ai-check' && request.method === 'GET') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      if (!env.AI) return json({ ok: false, reason: 'no-binding' });
+      try {
+        const r = await env.AI.run('@cf/meta/llama-3.2-3b-instruct', { prompt: 'قول: تمام', max_tokens: 8 });
+        return json({ ok: true, sample: String((r && (r.response || r.text)) || '').slice(0, 40) });
+      } catch (e) {
+        return json({ ok: false, reason: String(e && e.message || e).slice(0, 200) });
+      }
     }
 
     if (url.pathname === '/api/ping') return json({ ok: true, t: Date.now() });
