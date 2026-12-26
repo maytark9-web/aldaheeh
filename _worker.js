@@ -217,7 +217,8 @@ export default {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
 
-    const admin = same(request.headers.get('x-daheeh-key') || '', env.ADMIN_KEY || '\u0000');
+    const givenKey = request.headers.get('x-daheeh-key') || '';
+    const admin = same(givenKey, env.ADMIN_KEY || '\u0000');
 
     /* ---------- المحتوى ---------- */
     if (url.pathname === '/api/content') {
@@ -337,6 +338,14 @@ export default {
           notes: Object.keys((rec.progress || {}).notes || {}).length
         }
       });
+    }
+
+    if (url.pathname === '/api/admin/student' && request.method === 'DELETE') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const phone = String(url.searchParams.get('phone') || '');
+      if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
+      try { await env.KV.delete('student:' + phone); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, phone });
     }
 
     if (url.pathname === '/api/admin/attendance' && request.method === 'POST') {
