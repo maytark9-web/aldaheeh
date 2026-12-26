@@ -83,6 +83,16 @@ header .hname{font-family:'Reem Kufi',sans-serif;font-size:1.15rem;font-weight:6
 .lesson.done .lt{color:var(--mute)}
 .video{position:relative;width:100%;aspect-ratio:16/9;border-radius:14px;overflow:hidden;background:#000;margin:6px 0 10px}
 .video iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.video video{position:absolute;inset:0;width:100%;height:100%;border:0;background:#000}
+.lesson .lth{width:64px;height:36px;border-radius:8px;object-fit:cover;background:var(--line);flex:0 0 auto}
+.saveditem{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;border:1px solid var(--line);margin:6px 0}
+.saveditem img{width:88px;height:50px;border-radius:8px;object-fit:cover;background:var(--line);flex:0 0 auto}
+.saveditem .t{flex:1;min-width:0;font-size:.9rem;overflow-wrap:anywhere}
+.saveditem .sz{font-size:.72rem;color:var(--mute);margin-top:2px}
+.saverow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:2px 0 10px}
+.saverow .note{font-size:.78rem;color:var(--mute);flex:1 1 100%}
+button[disabled]{opacity:.55}
+
 .q{border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0;background:var(--card)}
 .q .qt{font-weight:700;margin-bottom:8px;overflow-wrap:anywhere;display:flex;gap:8px;align-items:flex-start}
 .qn{flex:none;min-width:22px;height:22px;border-radius:7px;background:rgba(127,180,255,.18);display:inline-flex;align-items:center;justify-content:center;font-size:.78rem}
@@ -372,7 +382,79 @@ function queueSync(){
   SYNC.timer=setTimeout(function(){syncPush()},1200);
 }
 window.addEventListener('online',function(){syncPush();syncPull()});
+if('serviceWorker' in navigator){
+  window.addEventListener('load',function(){
+    navigator.serviceWorker.register('sw.js').catch(function(){});
+  });
+}
 window.addEventListener('offline',function(){syncSetState('offline')});
+
+/* ---------- الفيديوهات المحفوظة على الجهاز ---------- */
+var SKEY='daheeh:saved';
+function savedAll(){try{return JSON.parse(localStorage.getItem(SKEY)||'{}')}catch(e){return {}}}
+function savedPut(o){try{localStorage.setItem(SKEY,JSON.stringify(o))}catch(e){}}
+function mediaURL(id){return API_HOST+'/media/'+id}
+function thumbURL(id){return API_HOST+'/thumb/'+id}
+function fmtSize(b){
+  b=Number(b)||0;
+  if(b>=1073741824)return (b/1073741824).toFixed(1)+' جيجا';
+  if(b>=1048576)return (b/1048576).toFixed(b>=10485760?0:1)+' ميجا';
+  return Math.max(1,Math.round(b/1024))+' كيلو';
+}
+/* مخزن البلوب في المتصفح — بيفضل بعد قفل التطبيق، وبيتشال بس لما الطالب يمسحه */
+function idbOpen(){
+  return new Promise(function(res,rej){
+    if(!window.indexedDB)return rej(new Error('no idb'));
+    var r=indexedDB.open('daheeh',1);
+    r.onupgradeneeded=function(){try{r.result.createObjectStore('vids')}catch(e){}};
+    r.onsuccess=function(){res(r.result)};
+    r.onerror=function(){rej(r.error)};
+  });
+}
+function idbPut(id,blob){
+  return idbOpen().then(function(db){
+    return new Promise(function(res,rej){
+      var tx=db.transaction('vids','readwrite');
+      tx.objectStore('vids').put(blob,id);
+      tx.oncomplete=function(){res(true)};tx.onerror=function(){rej(tx.error)};
+    });
+  });
+}
+function idbGet(id){
+  return idbOpen().then(function(db){
+    return new Promise(function(res,rej){
+      var tx=db.transaction('vids','readonly');
+      var q=tx.objectStore('vids').get(id);
+      q.onsuccess=function(){res(q.result||null)};q.onerror=function(){rej(q.error)};
+    });
+  });
+}
+function idbDel(id){
+  return idbOpen().then(function(db){
+    return new Promise(function(res){
+      var tx=db.transaction('vids','readwrite');
+      tx.objectStore('vids').delete(id);
+      tx.oncomplete=function(){res(true)};tx.onerror=function(){res(false)};
+    });
+  }).catch(function(){});
+}
+function saveVideo(u,s,l){
+  var st=savedAll();
+  return fetch(mediaURL(l.vid),{cache:'no-store'}).then(function(r){
+    if(!r.ok)throw new Error('http '+r.status);
+    var size=Number(r.headers.get('content-length')||0);
+    return r.blob().then(function(b){return idbPut(l.vid,b).then(function(){return b.size||size})});
+  }).then(function(size){
+    st[l.vid]={id:l.vid,g:u.g,s:s,lid:l.id,t:l.t,size:size,at:Date.now()};
+    savedPut(st);
+    return size;
+  });
+}
+function unsaveVideo(id){
+  var st=savedAll();delete st[id];savedPut(st);
+  return idbDel(id);
+}
+function savedTotal(){var a=savedAll(),t=0;Object.keys(a).forEach(function(k){t+=a[k].size||0});return t}
 
 /* ---------- مسار ---------- */
 function parse(){
@@ -385,6 +467,7 @@ function parse(){
   if(p[0]==='x'&&p[1])return{n:'exam',id:p[1]};
   if(p[0]==='search')return{n:'search'};
   if(p[0]==='live')return{n:'live'};
+  if(p[0]==='saved')return{n:'saved'};
   if(p[0]==='me')return{n:'account'};
   return{n:'home'};
 }
@@ -577,6 +660,7 @@ function render(){
   else if(r.n==='exam')examView(u,r.id);
   else if(r.n==='search')searchView(u);
   else if(r.n==='live')liveView(u);
+  else if(r.n==='saved')savedView(u);
   else if(r.n==='account')accountView(u);
   else if(r.n==='settings')settingsView(u);
   else homeView(u);
@@ -685,6 +769,19 @@ function homeView(u){
   head.appendChild(el('p','muted',st.total?('خلصت '+st.done+' من '+st.total+' درس — '+st.pct+'%'):'لسه مفيش دروس في صفك'));
   root.appendChild(head);
 
+  var svN=Object.keys(savedAll()).length;
+  if(svN){
+    var scc=el('div','card');
+    var sr1=el('div','row');
+    var sg=el('div','grow');
+    sg.appendChild(el('h3',null,'المحفوظات'));
+    sg.appendChild(el('p','muted',svN+' فيديو على الجهاز · '+fmtSize(savedTotal())+' — شغالة من غير نت'));
+    sr1.appendChild(sg);
+    scc.appendChild(sr1);
+    scc.appendChild(btn('افتح المحفوظات',function(){go('#/saved')},'small primary'));
+    root.appendChild(scc);
+  }
+
   var nx=nextLesson(u);
   if(nx){
     var c=el('div','card');
@@ -759,8 +856,7 @@ function subjectView(u,s){
 
   var data=subjectData(u.g,s);
   if(!data.units.length){
-    root.appendChild(emptyBox('المادة لسه فاضية','الدروس بتتضاف من لوحة النشر، وبعدها هتلاقيها هنا.',
-      btn('لوحة النشر',function(){location.href='admin/'},'primary small')));
+    root.appendChild(emptyBox('المادة لسه فاضية','مفيش دروس في المادة دي لسه — ارجع قريب.'));
     return;
   }
   data.units.forEach(function(unit,ui){
@@ -776,6 +872,12 @@ function subjectView(u,s){
     ls.forEach(function(l,li){
       var a=el('a','lesson'+(u.done[l.id]?' done':''));
       a.href='#/l/'+encodeURIComponent(s)+'/'+encodeURIComponent(l.id);
+      var ths=l.vid?thumbURL(l.vid):(l.yt?('https://i.ytimg.com/vi/'+l.yt+'/default.jpg'):'');
+      if(ths){
+        var ti=el('img','lth');ti.alt='';ti.loading='lazy';ti.src=ths;
+        ti.onerror=function(){this.style.visibility='hidden'};
+        a.appendChild(ti);
+      }
       var dot=el('span','dot',u.done[l.id]?'✓':String(li+1));
       a.appendChild(dot);
       var t=el('span','lt',l.t);
@@ -793,7 +895,7 @@ function subjectView(u,s){
 /* ================= الدرس ================= */
 function lessonView(u,s,id){
   var found=findLesson(u.g,s,id);
-  if(!found){root.appendChild(topBar({back:'#/s/'+encodeURIComponent(s),title:s}));root.appendChild(emptyBox('الدرس مش موجود','يمكن اتمسح من لوحة النشر.'));return}
+  if(!found){root.appendChild(topBar({back:'#/s/'+encodeURIComponent(s),title:s}));root.appendChild(emptyBox('الدرس مش موجود','يمكن الدرس اتمسح أو اتغيّر مكانه.'));return}
   var l=found.l,unit=found.u;
   root.appendChild(topBar({back:'#/s/'+encodeURIComponent(s),title:s}));
 
@@ -802,15 +904,65 @@ function lessonView(u,s,id){
   head.appendChild(el('p','muted',unit.t+(l.teacher?' · '+l.teacher:'')));
   root.appendChild(head);
 
-  if(l.yt){
+  if(l.vid||l.yt){
     var v=el('div','video');
-    var f=document.createElement('iframe');
-    f.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(l.yt)+'?rel=0&modestbranding=1';
-    f.title=l.t;f.allow='accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen';
-    f.allowFullscreen=true;f.loading='lazy';
-    v.appendChild(f);
+    if(l.vid){
+      var vd=document.createElement('video');
+      vd.controls=true;vd.playsInline=true;vd.setAttribute('playsinline','');vd.preload='metadata';
+      vd.poster=thumbURL(l.vid);
+      vd.src=mediaURL(l.vid);
+      v.appendChild(vd);
+      /* محفوظ على الجهاز؟ شغّله من الملف نفسه — بيفضل شغال من غير نت */
+      if(savedAll()[l.vid]){
+        idbGet(l.vid).then(function(blob){
+          if(!blob)return;
+          var url=URL.createObjectURL(blob);
+          vd.src=url;
+          vd.addEventListener('emptied',function(){try{URL.revokeObjectURL(url)}catch(e){}});
+        }).catch(function(){});
+      }
+    }else{
+      var f=document.createElement('iframe');
+      f.src='https://www.youtube-nocookie.com/embed/'+encodeURIComponent(l.yt)+'?rel=0&modestbranding=1';
+      f.title=l.t;f.allow='accelerometer; encrypted-media; gyroscope; picture-in-picture; fullscreen';
+      f.allowFullscreen=true;f.loading='lazy';
+      v.appendChild(f);
+    }
     root.appendChild(v);
   }
+
+  /* زرار الحفظ على الجهاز */
+  var srow=el('div','saverow');
+  if(l.vid){
+    var isSaved=!!savedAll()[l.vid];
+    if(isSaved){
+      var rec=savedAll()[l.vid];
+      srow.appendChild(btn('محفوظ على الجهاز ✓'+(rec&&rec.size?' · '+fmtSize(rec.size):''),function(){
+        go('#/saved');
+      },'primary small'));
+      srow.appendChild(btn('امسح من المحفوظات',function(){
+        if(!confirm('تمسح الفيديو من الجهاز؟ هيفضل موجود على السيرفر.'))return;
+        unsaveVideo(l.vid).then(function(){render()});
+      },'small'));
+    }else{
+      var sb=btn('حفظ الفيديو على الجهاز',function(){
+        sb.disabled=true;sb.textContent='بيتحفظ…';
+        saveVideo(u,s,l).then(function(size){
+          render();
+        }).catch(function(e){
+          sb.disabled=false;sb.textContent='حفظ الفيديو على الجهاز';
+          alert('مش قادر يحفظ دلوقتي — اتأكد إن فيه مساحة على الجهاز وإن النت شغال.');
+        });
+      },'small');
+      srow.appendChild(sb);
+      srow.appendChild(el('span','note','بعد الحفظ الفيديو بيشتغل من غير نت، وبيتحفظ تحت مادته في «المحفوظات».'));
+    }
+  }else if(l.yt){
+    var yb=btn('حفظ على الجهاز',null,'small');yb.disabled=true;
+    srow.appendChild(yb);
+    srow.appendChild(el('span','note','يوتيوب مش بيسمح بتحميل الفيديو — الحفظ شغال على الفيديوهات المرفوعة على المنصة.'));
+  }
+  if(srow.childNodes.length)root.appendChild(srow);
 
   var done=!!u.done[l.id];
   var db=btn(done?'✓ خلصت الدرس':'علّم إنك خلصت الدرس',function(){
@@ -1106,7 +1258,7 @@ function liveView(u){
   root.appendChild(topBar({back:'#/',title:'الحصص المباشرة'}));
   var list=liveFor(u.g);
   if(!list.length){
-    root.appendChild(emptyBox('مفيش حصص مباشرة لسه','الحصص بتتنشر من لوحة النشر.'));
+    root.appendChild(emptyBox('مفيش حصص مباشرة لسه','لسه مفيش حصة مباشرة في صفك.'));
     return;
   }
   list.forEach(function(x){
@@ -1116,6 +1268,56 @@ function liveView(u){
     if(x.note)c.appendChild(el('p','muted',x.note));
     if(x.url)c.appendChild(btn('افتح الحصة',function(){window.open(x.url,'_blank','noopener')},'primary'));
     root.appendChild(c);
+  });
+}
+
+/* ================= المحفوظات ================= */
+function savedView(u){
+  root.appendChild(topBar({back:'#/me',title:'المحفوظات'}));
+  var all=savedAll(),ids=Object.keys(all);
+  var head=el('div','card');
+  head.appendChild(el('h2',null,'المحفوظات'));
+  head.appendChild(el('p','muted',ids.length
+    ? ('عندك '+ids.length+' فيديو على الجهاز — بياخدوا '+fmtSize(savedTotal())+' من مساحة التخزين.')
+    : 'مفيش فيديوهات محفوظة لسه.'));
+  root.appendChild(head);
+
+  if(!ids.length){
+    root.appendChild(emptyBox('المحفوظات فاضية','افتح أي درس فيه فيديو مرفوع واضغط «حفظ الفيديو على الجهاز» — هيفضل شغال من غير نت.'));
+    return;
+  }
+  var byG={};
+  ids.forEach(function(k){
+    var it=all[k];
+    byG[it.g]=byG[it.g]||{};
+    byG[it.g][it.s]=byG[it.g][it.s]||[];
+    byG[it.g][it.s].push(it);
+  });
+  Object.keys(byG).forEach(function(g){
+    root.appendChild(el('h3',null,g));
+    Object.keys(byG[g]).forEach(function(sub){
+      var list=byG[g][sub],box=el('div','card'),tot=0;
+      list.forEach(function(x){tot+=x.size||0});
+      box.appendChild(el('p','muted',sub+' · '+list.length+' فيديو · '+fmtSize(tot)));
+      list.sort(function(a,b){return (b.at||0)-(a.at||0)});
+      list.forEach(function(x){
+        var row=el('div','saveditem');
+        var im=el('img');im.alt='';im.loading='lazy';im.src=thumbURL(x.id);
+        im.onerror=function(){this.style.visibility='hidden'};
+        row.appendChild(im);
+        var t=el('div','t');
+        t.appendChild(el('div',null,x.t));
+        t.appendChild(el('div','sz',fmtSize(x.size)));
+        row.appendChild(t);
+        row.appendChild(btn('افتح',function(){go('#/l/'+encodeURIComponent(x.s)+'/'+encodeURIComponent(x.lid))},'small'));
+        row.appendChild(btn('امسح',function(){
+          if(!confirm('تمسح «'+x.t+'» من الجهاز؟'))return;
+          unsaveVideo(x.id).then(function(){render()});
+        },'small'));
+        box.appendChild(row);
+      });
+      root.appendChild(box);
+    });
   });
 }
 
@@ -1200,7 +1402,6 @@ function settingsView(u){
   var l=el('div','card');
   l.appendChild(el('h3',null,'روابط'));
   l.appendChild(btn('الحصص المباشرة',function(){go('#/live')},'small'));
-  l.appendChild(btn('لوحة النشر',function(){location.href='admin/'},'small'));
   root.appendChild(l);
 
   var sy=el('div','card');
@@ -1213,7 +1414,7 @@ function settingsView(u){
   var a=el('div','card');
   a.appendChild(el('h3',null,'عن المنصة'));
   a.appendChild(el('p','muted','الدحيح — منصة مذاكرة للمناهج المصرية. النسخة 1.0'));
-  a.appendChild(el('p','muted','بياناتك وحسابك على الجهاز ده، والمحتوى بيتحدّث من لوحة النشر.'));
+  a.appendChild(el('p','muted','بياناتك بتتزامن مع السيرفر، والمحتوى بيتحدّث لوحده لما يبقى فيه جديد.'));
   root.appendChild(a);
 }
 
