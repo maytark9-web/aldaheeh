@@ -28,7 +28,19 @@ function same(a, b) {
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
-const isPhone = p => /^01[0-9]{9}$/.test(String(p || ''));
+/* أرقام الموبايل: بنقبل كل الأشكال ونخزّنها بشكل واحد 01XXXXXXXXX */
+function normPhone(v) {
+  let s = String(v == null ? '' : v);
+  s = s.replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x0660))
+       .replace(/[\u06F0-\u06F9]/g, d => String(d.charCodeAt(0) - 0x06F0))
+       .replace(/[^0-9]/g, '');
+  if (s.startsWith('0020')) s = s.slice(4);
+  else if (s.startsWith('20') && s.length >= 12) s = s.slice(2);
+  if (s.length === 10 && s.startsWith('1')) s = '0' + s;
+  if (s.length === 11 && s.startsWith('01')) return s;
+  return s;
+}
+const isPhone = p => /^01[0-9]{9}$/.test(normPhone(p));
 const isAuth = a => typeof a === 'string' && a.length >= 16 && a.length <= 200;
 
 /* دمج تقدم الطالب: اتحاد الدروس، وأحدث نتيجة لكل اختبار */
@@ -247,7 +259,7 @@ export default {
     if (url.pathname === '/api/student/sync' && request.method === 'POST') {
       let body;
       try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
-      const phone = String(body.phone || '').trim();
+      const phone = normPhone(body.phone);
       const auth = String(body.auth || '');
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
       if (!isAuth(auth)) return json({ error: 'bad auth' }, 400);
@@ -274,7 +286,7 @@ export default {
     }
 
     if (url.pathname === '/api/student/record' && request.method === 'GET') {
-      const phone = String(request.headers.get('x-phone') || '').trim();
+      const phone = normPhone(request.headers.get('x-phone'));
       const auth = String(request.headers.get('x-auth') || '');
       if (!isPhone(phone) || !isAuth(auth)) return json({ error: 'bad request' }, 400);
       let rec = null;
@@ -319,7 +331,7 @@ export default {
 
     if (url.pathname === '/api/admin/student' && request.method === 'GET') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
-      const phone = String(url.searchParams.get('phone') || '');
+      const phone = normPhone(url.searchParams.get('phone'));
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
       let rec = null;
       try { rec = await env.KV.get('student:' + phone, 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
@@ -342,7 +354,7 @@ export default {
 
     if (url.pathname === '/api/admin/student' && request.method === 'DELETE') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
-      const phone = String(url.searchParams.get('phone') || '');
+      const phone = normPhone(url.searchParams.get('phone'));
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
       try { await env.KV.delete('student:' + phone); } catch (e) { return json({ error: 'storage' }, 500); }
       return json({ ok: true, phone });
@@ -352,7 +364,7 @@ export default {
       if (!admin) return json({ error: 'unauthorized' }, 401);
       let body;
       try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
-      const phone = String(body.phone || '');
+      const phone = normPhone(body.phone);
       const sessionId = String(body.sessionId || '');
       const status = String(body.status || '');
       if (!isPhone(phone) || !sessionId) return json({ error: 'bad request' }, 400);
