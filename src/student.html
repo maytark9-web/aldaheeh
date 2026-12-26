@@ -352,9 +352,19 @@ function syncPush(){
   return fetch(API_STUDENT+'sync',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({phone:DB.me,auth:u.h,name:u.name,g:u.g,
         progress:{done:u.done,scores:u.scores,exams:u.exams,notes:u.notes}})})
-    .then(function(r){if(!r.ok)throw new Error('http '+r.status);return r.json()})
+    .then(function(r){
+      if(r.status===401){var e=new Error('auth');e.auth=1;throw e}
+      if(!r.ok)throw new Error('http '+r.status);
+      return r.json();
+    })
     .then(function(){SYNC.last=Date.now();syncSetState('ok')})
-    .catch(function(){syncSetState(navigator.onLine?'error':'offline')});
+    .catch(function(e){
+      if(e&&e.auth){
+        alert('الرقم ده متسجل على السيرفر بكلمة سر تانية. ادخل بكلمة السر القديمة عشان بياناتك ترجع.');
+        DB.me='';saveDB();go('#/');render();return;
+      }
+      syncSetState(navigator.onLine?'error':'offline');
+    });
 }
 function queueSync(){
   if(!me())return;
@@ -600,7 +610,7 @@ function authView(){
   var alt=el('button');alt.type='button';alt.className='small';
   f.appendChild(name);f.appendChild(phone);f.appendChild(pass);f.appendChild(gsel);f.appendChild(gob);f.appendChild(alt);f.appendChild(msg);
   s.appendChild(f);
-  s.appendChild(el('p','muted','بياناتك بتتحفظ على الجهاز ده بس.'));
+  s.appendChild(el('p','muted','بياناتك محفوظة على السيرفر كمان — لو مسحت التطبيق وسجلت بنفس الرقم وكلمة السر، كل حاجة ترجع.'));
   root.appendChild(s);
 
   var up=false,busy=false;
@@ -630,15 +640,33 @@ function authView(){
       if(DB.users[p]){msg.textContent='الرقم ده متسجل قبل كده، ادخل من «تسجيل دخول».';return}
     }
     busy=true;gob.disabled=true;
+    function done(){DB.me=p;saveDB();go('#/');setTimeout(function(){syncPull().then(function(){syncPush()})},400)}
     hashPw(p+pass.value).then(function(h){
-      if(up){DB.users[p]={name:nm.slice(0,60),g:gsel.value,h:h,done:{},scores:{},exams:{},notes:{}}}
-      else{
-        var u=DB.users[p];
-        if(!u||u.h!==h){busy=false;gob.disabled=false;msg.textContent='الرقم أو كلمة السر غلط.';return}
-      }
-      DB.me=p;saveDB();go('#/');
-      setTimeout(function(){syncPull().then(function(){syncPush()})},400);
-    }).catch(function(){busy=false;gob.disabled=false;msg.textContent='حصلت مشكلة، جرب تاني.'});
+      if(up){DB.users[p]={name:nm.slice(0,60),g:gsel.value,h:h,done:{},scores:{},exams:{},notes:{}};return done()}
+      var u=DB.users[p];
+      if(u&&u.h===h)return done();
+      // الجهاز ده مفيهوش الحساب (تثبيت جديد أو تصفير) — السجل بييجي من السيرفر بنفس الرقم وكلمة السر
+      return fetch(API_STUDENT+'record',{headers:{'x-phone':p,'x-auth':h},cache:'no-store'})
+        .then(function(r){
+          if(r.status===401)throw new Error('auth');
+          if(!r.ok)throw new Error('net');
+          return r.json();
+        })
+        .then(function(j){
+          if(!j||!j.found)throw new Error('auth');
+          var v={name:(j.student&&j.student.name)||'طالب',g:(j.student&&j.student.g)||'',h:h,done:{},scores:{},exams:{},notes:{},attendance:j.attendance||{}};
+          var m=syncMerge(v,j.progress||{});
+          v.done=m.done;v.scores=m.scores;v.exams=m.exams;v.notes=m.notes;
+          DB.users[p]=v;
+          return done();
+        });
+    }).catch(function(e){
+      busy=false;gob.disabled=false;
+      var m=e&&e.message;
+      msg.textContent = m==='auth' ? 'الرقم أو كلمة السر غلط.'
+        : m==='net' ? 'محتاج نت عشان نرجّع بياناتك من السيرفر.'
+        : 'حصلت مشكلة، جرب تاني.';
+    });
   };
 }
 
