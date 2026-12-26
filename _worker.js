@@ -10,7 +10,7 @@
 
 const CORS = {
   'access-control-allow-origin': '*',
-  'access-control-allow-methods': 'GET,PUT,POST,OPTIONS',
+  'access-control-allow-methods': 'GET,PUT,POST,DELETE,HEAD,OPTIONS',
   'access-control-allow-headers': 'content-type,x-daheeh-key,x-phone,x-auth',
   'access-control-max-age': '86400'
 };
@@ -74,6 +74,63 @@ function marksOf(rec, content) {
   });
   rows.sort((a, b) => (b.at || 0) - (a.at || 0));
   return { earned, max, taken, perSubject, rows };
+}
+
+
+/* ---------- فيديوهات مرفوعة (شرائح في KV) ---------- */
+const CHUNK = 5 * 1024 * 1024;        // 5 ميجا للشريحة
+const MAX_VIDEO = 120 * 1024 * 1024;  // سقف الفيديو الواحد
+const MAX_TOTAL = 900 * 1024 * 1024;  // سقف التخزين كله
+
+function mediaId() {
+  const a = new Uint8Array(9);
+  crypto.getRandomValues(a);
+  return 'v' + Array.from(a).map(x => x.toString(36).padStart(2, '0')).join('');
+}
+
+async function mediaUsed(env) {
+  let used = 0;
+  const out = [];
+  try {
+    const res = await env.KV.list({ prefix: 'media:' });
+    for (const k of (res.keys || [])) {
+      if (!k.name.endsWith(':meta')) continue;
+      const m = await env.KV.get(k.name, 'json');
+      if (!m) continue;
+      used += Number(m.size) || 0;
+      out.push({ id: m.id, name: m.name, size: m.size, at: m.at, thumb: !!m.thumb });
+    }
+  } catch (e) {}
+  out.sort((a, b) => (b.at || 0) - (a.at || 0));
+  return { used, list: out };
+}
+
+function mediaBody(env, id, meta, start, end) {
+  const cs = Number(meta.chunkSize) || CHUNK;
+  let pos = start;
+  return new ReadableStream({
+    async pull(ctrl) {
+      if (pos > end) { ctrl.close(); return; }
+      const ci = Math.floor(pos / cs);
+      let buf;
+      try { buf = await env.KV.get('media:' + id + ':c' + ci, 'arrayBuffer'); } catch (e) { ctrl.error(e); return; }
+      if (!buf) { ctrl.error(new Error('chunk ' + ci + ' missing')); return; }
+      const a = pos - ci * cs;
+      const b = Math.min(buf.byteLength, end - ci * cs + 1);
+      if (b <= a) { ctrl.error(new Error('bad chunk bounds')); return; }
+      ctrl.enqueue(new Uint8Array(buf).slice(a, b));
+      pos = ci * cs + b;
+    }
+  });
+}
+
+function mediaHeaders(meta, extra) {
+  return Object.assign({
+    ...CORS,
+    'content-type': meta.type || 'video/mp4',
+    'accept-ranges': 'bytes',
+    'cache-control': 'public, max-age=31536000, immutable'
+  }, extra);
 }
 
 export default {
@@ -236,6 +293,131 @@ export default {
         }
       } catch (e) { return json({ error: 'storage' }, 500); }
       return json({ sessionId, attendance: out });
+    }
+
+
+    /* ---------- الفيديو المرفوع: بث مع دعم التقديم/الرجوع ---------- */
+    if (url.pathname.startsWith('/media/')) {
+      const id = url.pathname.slice(7).replace(/[^a-z0-9]/gi, '');
+      if (!id) return new Response('bad id', { status: 400, headers: CORS });
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) { return new Response('storage', { status: 500, headers: CORS }); }
+      if (!meta) return new Response('not found', { status: 404, headers: CORS });
+      const size = Number(meta.size) || 0;
+      if (request.method === 'HEAD') {
+        return new Response(null, { status: 200, headers: mediaHeaders(meta, { 'content-length': String(size) }) });
+      }
+      if (request.method !== 'GET') return new Response('method', { status: 405, headers: CORS });
+      const range = request.headers.get('range') || '';
+      let start = 0, end = size - 1, status = 200;
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (m && (m[1] || m[2])) {
+        if (m[1]) { start = parseInt(m[1], 10); if (m[2]) end = parseInt(m[2], 10); }
+        else { const tail = parseInt(m[2], 10); start = Math.max(0, size - tail); }
+        if (isNaN(start) || isNaN(end) || start > end || start >= size) {
+          return new Response('range', { status: 416, headers: mediaHeaders(meta, { 'content-range': 'bytes */' + size }) });
+        }
+        if (end > size - 1) end = size - 1;
+        status = 206;
+      }
+      const headers = mediaHeaders(meta, { 'content-length': String(end - start + 1) });
+      if (status === 206) headers['content-range'] = 'bytes ' + start + '-' + end + '/' + size;
+      return new Response(mediaBody(env, id, meta, start, end), { status, headers });
+    }
+
+    if (url.pathname.startsWith('/thumb/')) {
+      const id = url.pathname.slice(7).replace(/[^a-z0-9]/gi, '');
+      let buf = null;
+      try { buf = await env.KV.get('thumb:' + id, 'arrayBuffer'); } catch (e) {}
+      if (!buf) return new Response('not found', { status: 404, headers: CORS });
+      return new Response(buf, { status: 200, headers: { ...CORS, 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=604800' } });
+    }
+
+    /* ---------- الرفع من لوحة النشر ---------- */
+    if (url.pathname === '/api/admin/storage' && request.method === 'GET') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const u = await mediaUsed(env);
+      return json({ used: u.used, cap: MAX_TOTAL, videos: u.list });
+    }
+
+    if (url.pathname === '/api/admin/media/init' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      let body;
+      try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const size = Number(body.size) || 0;
+      if (!size || size > MAX_VIDEO) return json({ error: 'too large', max: MAX_VIDEO }, 413);
+      const u = await mediaUsed(env);
+      if (u.used + size > MAX_TOTAL) return json({ error: 'storage full', used: u.used, cap: MAX_TOTAL }, 507);
+      const id = mediaId();
+      const chunks = Math.ceil(size / CHUNK);
+      const meta = {
+        id,
+        name: String(body.name || 'video.mp4').slice(0, 120),
+        type: String(body.type || 'video/mp4').slice(0, 60),
+        size, chunks, chunkSize: CHUNK, at: Date.now(), thumb: false
+      };
+      try { await env.KV.put('media:' + id + ':meta', JSON.stringify(meta)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ id, chunkSize: CHUNK, chunks, url: '/media/' + id });
+    }
+
+    if (url.pathname.startsWith('/api/admin/media/') && url.pathname.endsWith('/status') && request.method === 'GET') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const id = url.pathname.slice('/api/admin/media/'.length, -'/status'.length).replace(/[^a-z0-9]/gi, '');
+      if (!id) return json({ error: 'bad id' }, 400);
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
+      if (!meta) return json({ error: 'not found' }, 404);
+      const got = [];
+      try {
+        const res = await env.KV.list({ prefix: 'media:' + id + ':c' });
+        for (const k of (res.keys || [])) {
+          const i = parseInt(k.name.slice(('media:' + id + ':c').length), 10);
+          if (!isNaN(i)) got.push(i);
+        }
+      } catch (e) {}
+      got.sort((a, b) => a - b);
+      return json({ id, size: meta.size, chunks: meta.chunks, chunkSize: meta.chunkSize, got, name: meta.name, thumb: !!meta.thumb });
+    }
+
+    if (url.pathname.startsWith('/api/admin/media/') && request.method === 'PUT') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const rest = url.pathname.slice('/api/admin/media/'.length);
+      const parts = rest.split('/');
+      const id = (parts[0] || '').replace(/[^a-z0-9]/gi, '');
+      if (!id) return json({ error: 'bad id' }, 400);
+      if (parts[1] === 'thumb') {
+        const buf = await request.arrayBuffer();
+        if (!buf || buf.byteLength > 600000) return json({ error: 'too large' }, 413);
+        try { await env.KV.put('thumb:' + id, buf); } catch (e) { return json({ error: 'storage' }, 500); }
+        let meta = null;
+        try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) {}
+        if (meta) { meta.thumb = true; try { await env.KV.put('media:' + id + ':meta', JSON.stringify(meta)); } catch (e) {} }
+        return json({ ok: true, thumb: '/thumb/' + id });
+      }
+      const i = parseInt(parts[1], 10);
+      if (isNaN(i) || i < 0 || i > 400) return json({ error: 'bad part' }, 400);
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
+      if (!meta) return json({ error: 'no upload' }, 404);
+      const buf = await request.arrayBuffer();
+      if (!buf || buf.byteLength > CHUNK + 1024) return json({ error: 'part too large' }, 413);
+      try { await env.KV.put('media:' + id + ':c' + i, buf); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, i, got: buf.byteLength });
+    }
+
+    if (url.pathname.startsWith('/api/admin/media/') && request.method === 'DELETE') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      const id = url.pathname.slice('/api/admin/media/'.length).replace(/[^a-z0-9]/gi, '');
+      if (!id) return json({ error: 'bad id' }, 400);
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) {}
+      const chunks = meta ? Number(meta.chunks) || 0 : 0;
+      try {
+        for (let i = 0; i < chunks; i++) await env.KV.delete('media:' + id + ':c' + i);
+        await env.KV.delete('media:' + id + ':meta');
+        await env.KV.delete('thumb:' + id);
+      } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, id });
     }
 
     if (url.pathname === '/api/ping') return json({ ok: true, t: Date.now() });
