@@ -208,9 +208,11 @@ function cleanQuestions(list) {
     let type = String(q.type || '').toLowerCase();
     let o = Array.isArray(q.o) ? q.o.map(x => String(x)).filter(x => x.trim()) : [];
     let a = q.a;
+    o = o.map(x => String(x).replace(/^\s*(?:[أ-يa-zA-Z]\s*[)\-.]\s*)/, '').trim()).filter(x => x.length);
     if (type === 'tf' || (o.length === 2 && /^(صح|خطأ|true|false)$/i.test(o.join('')))) {
       type = 'tf'; o = ['صح', 'خطأ'];
-      a = (a === 1 || a === '1' || /true|صح/i.test(String(a))) ? 0 : 1;
+      if (typeof a === 'number' || /^[01]$/.test(String(a))) a = Number(a) === 0 ? 0 : 1;
+      else a = /true|صح|yes|نعم/i.test(String(a)) ? 0 : 1;
     } else if (type === 'short' || !o.length) {
       type = 'short'; o = []; a = '';
     } else {
@@ -637,62 +639,60 @@ export default {
     /* ---------- استيراد امتحان من صورة أو PDF ---------- */
     if (url.pathname === '/api/admin/exam/import' && request.method === 'POST') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
-      if (!env.AI) return json({ error: 'no-ai' }, 501);
+      const key = env.GEMINI_KEY || '';
+      if (!key) return json({ error: 'no-ai' }, 501);
       let body;
       try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
       const data = String(body.data || '');
       const kind = body.kind === 'pdf' ? 'pdf' : 'image';
       if (data.length < 100) return json({ error: 'empty' }, 400);
-      if (data.length > 9000000) return json({ error: 'too large' }, 413);
+      if (data.length > 14000000) return json({ error: 'too large' }, 413);
       const b64 = data.replace(/^data:[^,]*,/, '');
-      const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const mime = kind === 'pdf' ? 'application/pdf' : (body.mime || 'image/jpeg');
 
-      let text = '';
-      try {
-        if (kind === 'pdf') {
-          const md = await env.AI.run('@cf/to-markdown/1.0', { blob: Array.from(bytes) });
-          text = (md && (md.data || md.text || md.markdown)) || '';
-          if (typeof text !== 'string') text = JSON.stringify(text);
-        } else {
-          const v = await env.AI.run('@cf/meta/llama-4-scout-17b-16e-instruct', {
-            image: Array.from(bytes),
-            prompt: 'اقرأ صورة الامتحان دي بالكامل، بما فيها الأسئلة والاختيارات والدرجات. ' + Q_SCHEMA_PROMPT,
-            max_tokens: 2048
+      const prompt = 'انت بتقرا ورقة امتحان مصرية. اقرا كل الأسئلة اللي فيها بالعربي زي ما هي مكتوبة، ومتألفش أي سؤال مش موجود. '
+        + 'رجّع JSON بس بالشكل ده: {"questions":[{"q":"نص السؤال","type":"mcq|tf|short","o":["اختيار 1","اختيار 2"],"a":0,"max":2}]} — '
+        + 'type= mcq للاختيار من متعدد، tf لصح/خطأ (o=["صح","خطأ"] و a=0 أو 1)، short للسؤال المقالي (o=[] و a=""). '
+        + 'max = درجة السؤال لو مكتوبة في الورقة، وإلا 1. '
+        + 'في سؤال صح/خطأ: احكم بنفسك لو الجملة علمياً صحيحة (a=0 يعني صح) أو غلط (a=1 يعني خطأ)، ومتخمّنش. '
+        + 'في الاختيار من متعدد: a = ترتيب الإجابة الصحيحة (0 للأولى). شيل حروف الاختيارات (أ، ب، ج، a، b) من نص الاختيار. '
+        + 'لو جزء من الورقة مش مقروء، سيب السؤال اللي مش واضح برّه ومتخمّنش.';
+
+      const models = ['gemini-3.5-flash-lite', 'gemini-3.8-flash-lite', 'gemini-3.5-flash'];
+      let text = '', used = '', lastErr = '';
+      for (const m of models) {
+        try {
+          const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + m + ':generateContent', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: b64 } }] }],
+              generationConfig: { temperature: 0.1, maxOutputTokens: 8192, responseMimeType: 'application/json' }
+            })
           });
-          text = (v && (v.response || v.text)) || '';
-        }
-      } catch (e) {
-        return json({ error: 'ai-failed', detail: String(e && e.message || e).slice(0, 200) }, 502);
+          if (!r.ok) { const eb = await r.json().catch(() => ({})); lastErr = 'http ' + r.status + ' ' + String((eb.error && eb.error.message) || '').slice(0, 120); continue; }
+          const j = await r.json();
+          const cand = (j.candidates || [])[0];
+          const parts = (cand && cand.content && cand.content.parts) || [];
+          text = parts.map(x => x.text || '').join('');
+          if (text) { used = m; break; }
+          lastErr = 'empty answer';
+        } catch (e) { lastErr = 'network'; }
       }
+      if (!text) return json({ error: 'ai-failed', detail: lastErr || 'no answer' }, 502);
 
       let questions = cleanQuestions((parseJSONLoose(text) || {}).questions || []);
-      if (!questions.length && text) {
-        try {
-          const r2 = await env.AI.run('@cf/meta/llama-3.3-70b-instruct-fp8-fast', {
-            messages: [
-              { role: 'system', content: 'انت بتحوّل نص امتحان مصري إلى JSON فقط.' },
-              { role: 'user', content: 'النص:\n' + text.slice(0, 12000) + '\n\n' + Q_SCHEMA_PROMPT }
-            ],
-            max_tokens: 3000
-          });
-          const t2 = (r2 && (r2.response || r2.text)) || '';
-          questions = cleanQuestions((parseJSONLoose(t2) || {}).questions || []);
-        } catch (e) {}
-      }
-      if (!questions.length) return json({ error: 'no-questions', text: text.slice(0, 1200) }, 422);
-      return json({ ok: true, questions, source: kind, count: questions.length });
+      if (!questions.length) return json({ error: 'no-questions' }, 422);
+      return json({ ok: true, questions, count: questions.length, source: kind });
     }
 
-    if (url.pathname === '/api/admin/ai-check' && request.method === 'GET') {
+    if (url.pathname === '/api/admin/import-ready' && request.method === 'GET') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
-      if (!env.AI) return json({ ok: false, reason: 'no-binding' });
-      try {
-        const r = await env.AI.run('@cf/meta/llama-3.2-3b-instruct', { prompt: 'قول: تمام', max_tokens: 8 });
-        return json({ ok: true, sample: String((r && (r.response || r.text)) || '').slice(0, 40) });
-      } catch (e) {
-        return json({ ok: false, reason: String(e && e.message || e).slice(0, 200) });
-      }
+      return json({ ready: !!env.GEMINI_KEY });
     }
+
+
+
 
     if (url.pathname === '/api/ping') return json({ ok: true, t: Date.now() });
 
