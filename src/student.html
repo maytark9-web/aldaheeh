@@ -198,6 +198,18 @@ var CONTENT={v:1,updated:null,grades:{}};
 var DB=readDB();
 var root=document.getElementById('root');
 
+/* أرقام الموبايل: بنقبل كل الأشكال (من غير صفر، +20، 0020، شرطات، أرقام عربية) وبنخزّنها 01XXXXXXXXX */
+function normPhone(v){
+  var s=String(v==null?'':v)
+    .replace(/[٠-٩]/g,function(d){return String(d.charCodeAt(0)-0x0660)})
+    .replace(/[۰-۹]/g,function(d){return String(d.charCodeAt(0)-0x06F0)})
+    .replace(/[^0-9]/g,'');
+  if(s.indexOf('0020')===0)s=s.slice(4);
+  else if(s.indexOf('20')===0&&s.length>=12)s=s.slice(2);
+  if(s.length===10&&s.charAt(0)==='1')s='0'+s;
+  return s;
+}
+function isPhone(p){return /^01[0-9]{9}$/.test(normPhone(p))}
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
 function btn(text,fn,cls){var b=el('button',cls,text);b.type='button';b.onclick=fn;return b}
 function icon(path,d){var s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('aria-hidden','true');var p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);s.appendChild(p);return s}
@@ -705,15 +717,21 @@ function authView(){
   s.appendChild(tabs);
   var f=el('form','card');
   var name=el('input');name.type='text';name.placeholder='اسم الطالب';name.maxLength=60;name.autocomplete='name';
-  var phone=el('input');phone.type='tel';phone.placeholder='رقم الموبايل (11 رقم)';phone.inputMode='numeric';phone.maxLength=11;phone.required=true;
+  var phone=el('input');phone.type='tel';phone.placeholder='رقم الموبايل (11 رقم)';phone.inputMode='tel';phone.maxLength=20;phone.required=true;
   var pass=el('input');pass.type='password';pass.placeholder='كلمة السر (6 حروف على الأقل)';pass.minLength=6;pass.required=true;
+  var phint=el('p','muted','');
+  phone.addEventListener('input',function(){
+    var n=normPhone(phone.value);
+    phint.textContent = !phone.value.trim() ? '' : (isPhone(n) ? ('هنسجّلك بالرقم ده: '+n) : 'لسه ناقص — اكتب 11 رقم');
+    phint.style.color = (phone.value.trim() && isPhone(n)) ? 'var(--mute)' : 'var(--mute)';
+  });
   var gsel=el('select');gsel.required=true;gsel.setAttribute('aria-label','الصف الدراسي');
   gsel.appendChild(new Option('اختار الصف الدراسي',''));
   Object.keys(GRADES).forEach(function(k){gsel.appendChild(new Option(k,k))});
   var gob=el('button','primary');gob.type='submit';
   var msg=el('p','err');msg.setAttribute('role','alert');
   var alt=el('button');alt.type='button';alt.className='small';
-  f.appendChild(name);f.appendChild(phone);f.appendChild(pass);f.appendChild(gsel);f.appendChild(gob);f.appendChild(alt);f.appendChild(msg);
+  f.appendChild(name);f.appendChild(phone);f.appendChild(phint);f.appendChild(pass);f.appendChild(gsel);f.appendChild(gob);f.appendChild(alt);f.appendChild(msg);
   s.appendChild(f);
   s.appendChild(el('p','muted','بياناتك محفوظة على السيرفر كمان — لو مسحت التطبيق وسجلت بنفس الرقم وكلمة السر، كل حاجة ترجع.'));
   root.appendChild(s);
@@ -735,8 +753,8 @@ function authView(){
     e.preventDefault();
     if(busy)return;
     msg.textContent='';
-    var p=phone.value.replace(/\D/g,'');
-    if(!/^01[0-9]{9}$/.test(p)){msg.textContent='رقم الموبايل لازم 11 رقم ويبدأ بـ 01.';return}
+    var p=normPhone(phone.value);
+    if(!isPhone(p)){msg.textContent='رقم الموبايل مش مكتمل — لازم 11 رقم يبدأ بـ 01.';return}
     if(pass.value.length<6){msg.textContent='كلمة السر لازم 6 حروف على الأقل.';return}
     var nm=name.value.trim();
     if(up){
