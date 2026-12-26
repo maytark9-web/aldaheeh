@@ -113,6 +113,8 @@ header .hname{font-family:'Reem Kufi',sans-serif;font-size:1.15rem;font-weight:6
 .docframe{margin-top:10px}
 .docframe iframe{width:100%;height:70vh;border:1px solid var(--line);border-radius:12px;background:#fff}
 .docimg{width:100%;height:auto;display:block;border-radius:12px}
+.authstack{display:flex;flex-direction:column;gap:8px;margin:10px 0}
+.authstack button{width:100%}
 .saveditem{display:flex;gap:10px;align-items:center;padding:8px;border-radius:12px;border:1px solid var(--line);margin:6px 0}
 .saveditem img{width:88px;height:50px;border-radius:8px;object-fit:cover;background:var(--line);flex:0 0 auto}
 .saveditem .t{flex:1;min-width:0;font-size:.9rem;overflow-wrap:anywhere}
@@ -280,7 +282,7 @@ function readDB(){
   try{var d=JSON.parse(localStorage.getItem(KEY)||'null');if(d&&d.users)return{users:d.users,me:d.me||''}}catch(e){}
   return{users:{},me:''};
 }
-function saveDB(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){}if(DB.me)queueSync()}
+function saveDB(){try{localStorage.setItem(KEY,JSON.stringify(DB))}catch(e){}if(DB.me&&!DB.guest)queueSync()}
 function hex(a){var s='',i;for(i=0;i<a.length;i++)s+=(a[i]<16?'0':'')+a[i].toString(16);return s}
 function fnv(s){var h=2166136261,i;for(i=0;i<s.length;i++){h^=s.charCodeAt(i);h=(h*16777619)>>>0}return 'x'+h.toString(16)}
 function hashPw(s){
@@ -421,12 +423,14 @@ function syncPush(){
       body:JSON.stringify({phone:DB.me,auth:u.h,name:u.name,g:u.g,
         progress:{done:u.done,scores:u.scores,exams:u.exams,notes:u.notes}})})
     .then(function(r){
+      if(r.status===403){var eb=new Error('blocked');eb.blocked=1;throw eb}
       if(r.status===401){var e=new Error('auth');e.auth=1;throw e}
       if(!r.ok)throw new Error('http '+r.status);
       return r.json();
     })
     .then(function(){SYNC.last=Date.now();syncSetState('ok')})
     .catch(function(e){
+      if(e&&e.blocked){alert('الرقم ده مش مسموح له يدخل المنصة. كلّم المدرس.');DB.me='';saveDB();go('#/');render();return}
       if(e&&e.auth){
         alert('الرقم ده متسجل على السيرفر بكلمة سر تانية. ادخل بكلمة السر القديمة عشان بياناتك ترجع.');
         DB.me='';saveDB();go('#/');render();return;
@@ -733,6 +737,7 @@ function initTabBar(shell,lens,wrap,btns,tabs,active){
 function render(){
   var r=parse(),u=me();
   root.textContent='';
+  if(!u&&DB.guest){guestView(r);return}
   if(!u){authView();return}
   userRec(u);
   if(r.n==='subject')subjectView(u,r.s);
@@ -751,6 +756,51 @@ function render(){
 }
 
 /* ================= الدخول ================= */
+function guestView(r){
+  var home=(r.n==='home');
+  root.appendChild(topBar({title:home?'الدحيح':'الدحيح — وضع الضيف'}));
+  if(!home){
+    var gate=el('div','card');
+    gate.appendChild(el('h2',null,'المحتوى ده لأصحاب الحسابات'));
+    gate.appendChild(el('p','muted','اعمل حساب بسيط بالرقم وكلمة السر وهتلاقي دروس صفك وامتحاناته ومرفقاتها.'));
+    gate.appendChild(btn('اعمل حساب',function(){DB.guest=false;saveDB();go('#/');render()},'primary'));
+    gate.appendChild(btn('تسجيل دخول',function(){DB.guest=false;saveDB();go('#/');render()},'small'));
+    root.appendChild(gate);
+    return;
+  }
+  var head=el('div','card');
+  head.appendChild(el('h1',null,'الدحيح — منصة مذاكرة'));
+  head.appendChild(el('p','muted','دروس فيديو، ملخصات، اختبارات بتتصحح فورًا، ومتابعة تقدمك — لكل صفوف الإعدادي والثانوي.'));
+  head.appendChild(btn('اعمل حساب عشان تبدأ',function(){DB.guest=false;saveDB();go('#/');render()},'primary'));
+  root.appendChild(head);
+
+  var gcard=el('div','card');
+  gcard.appendChild(el('h3',null,'الصفوف والمواد'));
+  var gs=CONTENT.grades||{};
+  var any=false;
+  Object.keys(gs).forEach(function(g){
+    var subs=Object.keys((gs[g]&&gs[g].subjects)||{});
+    any=any||!!subs.length;
+    var row=el('div','row');
+    var t=el('div','grow');
+    t.appendChild(el('div',null,g));
+    t.appendChild(el('p','muted',subs.length?subs.join(' · '):'لسه مفيش مواد'));
+    row.appendChild(t);
+    gcard.appendChild(row);
+  });
+  if(!any)gcard.appendChild(el('p','muted','المواد بتتضاف من لوحة النشر، وبعدها بتظهر هنا.'));
+  gcard.appendChild(el('p','muted','كل درس وامتحان ومرفق محتاج حساب — الضيف بيشوف المنصة بس.'));
+  root.appendChild(gcard);
+
+  var c=el('div','card');
+  c.appendChild(el('h3',null,'إيه اللي هتلاقيه بعد ما تعمل حساب'));
+  ['دروس فيديو مرتبة بالصف والمادة','ملخص مكتوب لكل درس','اختبارات بتتصحح فورًا','حفظ الفيديوهات والمرفقات على الجهاز','درجاتك وحضورك في حسابك'].forEach(function(x){
+    var li=el('div','row');li.appendChild(el('div','grow',x));c.appendChild(li);
+  });
+  c.appendChild(btn('اعمل حساب',function(){DB.guest=false;saveDB();go('#/');render()},'primary'));
+  root.appendChild(c);
+}
+
 function authView(){
   var s=el('section');
   var plate=el('div','logo-plate');
@@ -759,11 +809,13 @@ function authView(){
   s.appendChild(plate);
   s.appendChild(el('p','muted','منصة مذاكرة: دروس فيديو، ملخصات، اختبارات بتتصحح فورًا، ومتابعة تقدمك.'));
   s.appendChild(el('h2',null,'تسجيل دخول أو حساب جديد'));
-  var tabs=el('div','tabs');
-  var bIn=btn('عندي حساب',function(){mode(false)});
-  var bUp=btn('حساب جديد',function(){mode(true)});
-  tabs.appendChild(bIn);tabs.appendChild(bUp);
+  var tabs=el('div','authstack');
+  var bUp=btn('إنشاء حساب',function(){mode(true)},'primary');
+  var bIn=btn('تسجيل دخول',function(){mode(false)});
+  var bGuest=btn('دخول كضيف',function(){DB.guest=true;saveDB();go('#/');render()},'small');
+  tabs.appendChild(bUp);tabs.appendChild(bIn);tabs.appendChild(bGuest);
   s.appendChild(tabs);
+  s.appendChild(el('p','muted','الضيف يشوف المنصة بس من غير دروس ولا امتحانات — عشان تفتح المحتوى اعمل حساب.'));
   var f=el('form','card');
   var name=el('input');name.type='text';name.placeholder='اسم الطالب';name.maxLength=60;name.autocomplete='name';
   var phone=el('input');phone.type='tel';phone.placeholder='رقم الموبايل (11 رقم)';phone.inputMode='tel';phone.maxLength=20;phone.required=true;
@@ -821,6 +873,7 @@ function authView(){
       return fetch(API_STUDENT+'record',{headers:{'x-phone':p,'x-auth':h},cache:'no-store'})
         .then(function(r){
           if(r.status===401)throw new Error('auth');
+          if(r.status===403)throw new Error('blocked');
           if(!r.ok)throw new Error('net');
           return r.json();
         })
@@ -835,7 +888,8 @@ function authView(){
     }).catch(function(e){
       busy=false;gob.disabled=false;
       var m=e&&e.message;
-      msg.textContent = m==='auth' ? 'الرقم أو كلمة السر غلط.'
+      msg.textContent = m==='blocked' ? 'الرقم ده مش مسموح له يدخل المنصة. كلّم المدرس.'
+        : m==='auth' ? 'الرقم أو كلمة السر غلط.'
         : m==='net' ? 'محتاج نت عشان نرجّع بياناتك من السيرفر.'
         : 'حصلت مشكلة، جرب تاني.';
     });
