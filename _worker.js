@@ -110,7 +110,7 @@ async function mediaUsed(env) {
       const m = await env.KV.get(k.name, 'json');
       if (!m) continue;
       used += Number(m.size) || 0;
-      out.push({ id: m.id, name: m.name, size: m.size, at: m.at, thumb: !!m.thumb });
+      out.push({ id: m.id, name: m.name, size: m.size, at: m.at, thumb: !!m.thumb, type: m.type, kind: m.kind || 'video' });
     }
   } catch (e) {}
   out.sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -427,6 +427,44 @@ export default {
       return new Response(mediaBody(env, id, meta, start, end), { status, headers });
     }
 
+    if (url.pathname.startsWith('/doc/') && url.pathname.endsWith('/meta')) {
+      const id = url.pathname.slice(5, -5).replace(/[^a-z0-9]/gi, '');
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) {}
+      if (!meta) return json({ found: false });
+      return json({ found: true, id, name: meta.name, type: meta.type, size: meta.size });
+    }
+
+    if (url.pathname.startsWith('/doc/')) {
+      const id = url.pathname.slice(5).replace(/[^a-z0-9]/gi, '');
+      if (!id) return new Response('bad id', { status: 400, headers: CORS });
+      let meta = null;
+      try { meta = await env.KV.get('media:' + id + ':meta', 'json'); } catch (e) {}
+      if (!meta) return new Response('not found', { status: 404, headers: CORS });
+      const size = Number(meta.size) || 0;
+      if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...CORS, 'content-type': meta.type || 'application/octet-stream', 'content-length': String(size), 'accept-ranges': 'bytes' } });
+      const range = request.headers.get('range') || '';
+      let start = 0, end = size - 1, status = 200;
+      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+      if (m && (m[1] || m[2])) {
+        if (m[1]) { start = parseInt(m[1], 10); if (m[2]) end = parseInt(m[2], 10); }
+        else { const tail = parseInt(m[2], 10); start = Math.max(0, size - tail); }
+        if (isNaN(start) || isNaN(end) || start > end || start >= size) return new Response('range', { status: 416, headers: { ...CORS, 'content-range': 'bytes */' + size } });
+        if (end > size - 1) end = size - 1;
+        status = 206;
+      }
+      const headers = {
+        ...CORS,
+        'content-type': meta.type || 'application/octet-stream',
+        'content-length': String(end - start + 1),
+        'accept-ranges': 'bytes',
+        'content-disposition': 'inline; filename="' + encodeURIComponent(meta.name || 'handout') + '"',
+        'cache-control': 'public, max-age=31536000, immutable'
+      };
+      if (status === 206) headers['content-range'] = 'bytes ' + start + '-' + end + '/' + size;
+      return new Response(mediaBody(env, id, meta, start, end), { status, headers });
+    }
+
     if (url.pathname.startsWith('/thumb/')) {
       const id = url.pathname.slice(7).replace(/[^a-z0-9]/gi, '');
       let buf = null;
@@ -439,7 +477,11 @@ export default {
     if (url.pathname === '/api/admin/storage' && request.method === 'GET') {
       if (!admin) return json({ error: 'unauthorized' }, 401);
       const u = await mediaUsed(env);
-      return json({ used: u.used, cap: MAX_TOTAL, videos: u.list });
+      return json({
+        used: u.used, cap: MAX_TOTAL,
+        videos: u.list.filter(x => x.kind !== 'doc'),
+        docs: u.list.filter(x => x.kind === 'doc')
+      });
     }
 
     if (url.pathname === '/api/admin/media/init' && request.method === 'POST') {
@@ -447,7 +489,8 @@ export default {
       let body;
       try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
       const size = Number(body.size) || 0;
-      if (!size || size > MAX_VIDEO) return json({ error: 'too large', max: MAX_VIDEO }, 413);
+      const cap = body.kind === 'doc' ? 40 * 1024 * 1024 : MAX_VIDEO;
+      if (!size || size > cap) return json({ error: 'too large', max: cap }, 413);
       const u = await mediaUsed(env);
       if (u.used + size > MAX_TOTAL) return json({ error: 'storage full', used: u.used, cap: MAX_TOTAL }, 507);
       const id = mediaId();
@@ -456,7 +499,8 @@ export default {
         id,
         name: String(body.name || 'video.mp4').slice(0, 120),
         type: String(body.type || 'video/mp4').slice(0, 60),
-        size, chunks, chunkSize: CHUNK, at: Date.now(), thumb: false
+        size, chunks, chunkSize: CHUNK, at: Date.now(), thumb: false,
+        kind: body.kind === 'doc' ? 'doc' : 'video'
       };
       try { await env.KV.put('media:' + id + ':meta', JSON.stringify(meta)); } catch (e) { return json({ error: 'storage' }, 500); }
       return json({ id, chunkSize: CHUNK, chunks, url: '/media/' + id });
