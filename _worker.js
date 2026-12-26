@@ -226,6 +226,16 @@ function cleanQuestions(list) {
   return out;
 }
 
+
+/* ---------- أرقام محظورة وحساب تجربة ---------- */
+async function blockedList(env) {
+  try { return (await env.KV.get('blocked', 'json')) || []; } catch (e) { return []; }
+}
+async function isBlocked(env, phone) {
+  const l = await blockedList(env);
+  return l.some(x => x.phone === phone);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -266,6 +276,7 @@ export default {
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
       if (!isAuth(auth)) return json({ error: 'bad auth' }, 400);
 
+      if (await isBlocked(env, phone)) return json({ error: 'blocked' }, 403);
       const key = 'student:' + phone;
       let rec = null;
       try { rec = await env.KV.get(key, 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
@@ -291,6 +302,7 @@ export default {
       const phone = normPhone(request.headers.get('x-phone'));
       const auth = String(request.headers.get('x-auth') || '');
       if (!isPhone(phone) || !isAuth(auth)) return json({ error: 'bad request' }, 400);
+      if (await isBlocked(env, phone)) return json({ error: 'blocked' }, 403);
       let rec = null;
       try { rec = await env.KV.get('student:' + phone, 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
       if (!rec) return json({ found: false }, 200);
@@ -312,6 +324,7 @@ export default {
       let content = EMPTY;
       try { content = (await env.KV.get('content', 'json')) || EMPTY; } catch (e) {}
       const g = url.searchParams.get('g') || '';
+      const withTest = url.searchParams.get('include_test') === '1';
       let list = [];
       try {
         const res = await env.KV.list({ prefix: 'student:' });
@@ -320,6 +333,7 @@ export default {
           const rec = await env.KV.get(k.name, 'json');
           if (!rec) continue;
           if (g && rec.g !== g) continue;
+          if (rec.test && !withTest) continue;
           const m = marksOf(rec, content);
           const att = rec.attendance || {};
           const attended = Object.values(att).filter(v => v === 'in' || v === 'late').length;
@@ -335,6 +349,7 @@ export default {
       if (!admin) return json({ error: 'unauthorized' }, 401);
       const phone = normPhone(url.searchParams.get('phone'));
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
+      if (await isBlocked(env, phone)) return json({ error: 'blocked' }, 403);
       let rec = null;
       try { rec = await env.KV.get('student:' + phone, 'json'); } catch (e) { return json({ error: 'storage' }, 500); }
       if (!rec) return json({ found: false }, 200);
@@ -359,7 +374,68 @@ export default {
       const phone = normPhone(url.searchParams.get('phone'));
       if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
       try { await env.KV.delete('student:' + phone); } catch (e) { return json({ error: 'storage' }, 500); }
+      if (url.searchParams.get('block') !== '0') {
+        const l = await blockedList(env);
+        if (!l.some(x => x.phone === phone)) {
+          l.push({ phone, at: Date.now() });
+          try { await env.KV.put('blocked', JSON.stringify(l)); } catch (e) {}
+        }
+      }
       return json({ ok: true, phone });
+    }
+
+    if (url.pathname === '/api/admin/blocked' && request.method === 'GET') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      return json({ phones: await blockedList(env) });
+    }
+
+    if (url.pathname === '/api/admin/block' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      let body; try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const phone = normPhone(body.phone);
+      if (!isPhone(phone)) return json({ error: 'bad phone' }, 400);
+      const l = await blockedList(env);
+      if (!l.some(x => x.phone === phone)) l.push({ phone, at: Date.now(), note: String(body.note || '').slice(0, 80) });
+      try { await env.KV.put('blocked', JSON.stringify(l)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, phones: l });
+    }
+
+    if (url.pathname === '/api/admin/unblock' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      let body; try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const phone = normPhone(body.phone);
+      const l = (await blockedList(env)).filter(x => x.phone !== phone);
+      try { await env.KV.put('blocked', JSON.stringify(l)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, phones: l });
+    }
+
+    if (url.pathname === '/api/admin/test-account' && request.method === 'POST') {
+      if (!admin) return json({ error: 'unauthorized' }, 401);
+      let body; try { body = await request.json(); } catch (e) { return json({ error: 'bad json' }, 400); }
+      const phone = normPhone(body.phone);
+      const auth = String(body.auth || '');
+      if (!isPhone(phone) || !isAuth(auth)) return json({ error: 'bad request' }, 400);
+      const now = new Date().toISOString();
+      let rec = null;
+      try { rec = await env.KV.get('student:' + phone, 'json'); } catch (e) {}
+      const fresh = { phone, name: String(body.name || 'حساب تجربة').slice(0, 60), g: String(body.g || ''), auth, createdAt: now, updatedAt: now, progress: { done: {}, scores: {}, exams: {}, notes: {} }, attendance: {}, test: true };
+      if (body.reset) {
+        rec = rec || fresh;
+        rec.progress = { done: {}, scores: {}, exams: {}, notes: {} };
+        rec.attendance = {};
+        rec.auth = auth;
+        rec.test = true;
+        rec.updatedAt = now;
+      } else {
+        rec = Object.assign(fresh, rec ? { createdAt: rec.createdAt } : {});
+        rec.test = true;
+        rec.auth = auth;
+        rec.name = fresh.name || rec.name;
+        rec.g = fresh.g || rec.g;
+        rec.updatedAt = now;
+      }
+      try { await env.KV.put('student:' + phone, JSON.stringify(rec)); } catch (e) { return json({ error: 'storage' }, 500); }
+      return json({ ok: true, phone, reset: !!body.reset });
     }
 
     if (url.pathname === '/api/admin/attendance' && request.method === 'POST') {
